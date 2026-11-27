@@ -966,6 +966,26 @@ internal object RemoteHubDashboardHtml {
             snapBtn.textContent = 'Snapshot';
             snapBtn.onclick = () => snapCam(c.id);
             left.appendChild(snapBtn);
+
+            if (c.isAndroidNode) {
+              const torchBtn = document.createElement('button');
+              torchBtn.id = 'cam-torch-' + c.id;
+              torchBtn.textContent = c.nodeTorchEnabled ? 'Torch ON' : 'Torch';
+              torchBtn.onclick = () => sendNodeCmd(c.id, 'torch');
+              left.appendChild(torchBtn);
+
+              const flipBtn = document.createElement('button');
+              flipBtn.id = 'cam-flip-' + c.id;
+              flipBtn.textContent = 'Flip';
+              flipBtn.onclick = () => sendNodeCmd(c.id, 'lens');
+              left.appendChild(flipBtn);
+
+              const sirenBtn = document.createElement('button');
+              sirenBtn.id = 'cam-siren-' + c.id;
+              sirenBtn.textContent = c.nodeSirenActive ? 'Stop Siren' : 'Siren';
+              sirenBtn.onclick = () => sendNodeCmd(c.id, 'siren');
+              left.appendChild(sirenBtn);
+            }
           }
 
           const ptzBtn = document.createElement('button');
@@ -1006,7 +1026,10 @@ internal object RemoteHubDashboardHtml {
         }
         if (loc) {
           const rotTag = c.rotationDegrees ? (' • ' + Math.round(c.rotationDegrees) + '°') : '';
-          loc.textContent = (c.location || 'RTSP Camera') + rotTag;
+          const nodeTag = c.isAndroidNode && c.nodeBatteryPercent >= 0
+            ? (' • 🔋' + c.nodeBatteryPercent + '%' + (c.nodeIsCharging ? '⚡' : '') + ' ' + (c.nodeTempC || 0).toFixed(0) + '°C')
+            : '';
+          loc.textContent = (c.location || 'RTSP Camera') + rotTag + nodeTag;
         }
         if (meta) meta.textContent = (c.fps || 0) + ' fps • ' + (c.bitrateKbps || 0) + ' kbps';
         if (res) res.textContent = c.resolution || '';
@@ -1014,7 +1037,31 @@ internal object RemoteHubDashboardHtml {
           recBtn.className = c.isRecording ? 'danger' : 'primary';
           recBtn.textContent = c.isRecording ? 'Stop Rec' : 'Record';
         }
+        const torchBtn = document.getElementById('cam-torch-' + c.id);
+        if (torchBtn) {
+          torchBtn.className = c.nodeTorchEnabled ? 'primary' : '';
+          torchBtn.textContent = c.nodeTorchEnabled ? 'Torch ON' : 'Torch';
+        }
+        const sirenBtn = document.getElementById('cam-siren-' + c.id);
+        if (sirenBtn) {
+          sirenBtn.className = c.nodeSirenActive ? 'danger' : '';
+          sirenBtn.textContent = c.nodeSirenActive ? 'Stop Siren' : 'Siren';
+        }
       });
+    }
+
+    async function sendNodeCmd(camId, command, value) {
+      try {
+        const res = await api('/api/cameras/' + encodeURIComponent(camId) + '/node', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command, value: value || '' })
+        });
+        showToast((res && res.message) ? res.message : ('Node ' + command + ' updated'));
+        refreshAll();
+      } catch (e) {
+        showToast('Node command failed: ' + (e.message || e), true);
+      }
     }
 
     function openTheater(camId) {

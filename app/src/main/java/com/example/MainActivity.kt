@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.example.i18n.AppLocaleManager
 import com.example.ui.components.FloatingCameraWindow
 import com.example.ui.components.RtspVideoPlayer
+import com.example.ui.screens.CameraNodeScreen
 import com.example.ui.screens.CloudStorageScreen
 import com.example.ui.screens.FullScreenPlayerScreen
 import com.example.ui.screens.LiveMultiCamScreen
@@ -592,5 +593,9 @@ fun ScreenContent(
         "schedules" -> ScheduleScreen(viewModel = viewModel)
         "recordings" -> RecordingsScreen(viewModel = viewModel)
         "cloud" -> CloudStorageScreen(viewModel = viewModel)
+        "node" -> CameraNodeScreen(
+            viewModel = viewModel,
+            onOpenNvrLive = { viewModel.navigateTo("live") }
+        )
     }
 }

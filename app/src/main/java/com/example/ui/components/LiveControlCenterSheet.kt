@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -79,6 +80,7 @@ fun LiveControlCenterSheet(
     totalCameras: Int,
     isHubRunning: Boolean,
     hasVpnEndpoint: Boolean,
+    isNodeBroadcasting: Boolean = false,
     onToggleGrid: () -> Unit,
     onToggleTechnicalDetails: () -> Unit,
     onToggleTvMode: () -> Unit,
@@ -86,6 +88,7 @@ fun LiveControlCenterSheet(
     onToggleFloatAll: () -> Unit,
     onOpenNetworkDiscovery: () -> Unit,
     onOpenQuickHub: () -> Unit,
+    onOpenCameraNode: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -249,6 +252,18 @@ fun LiveControlCenterSheet(
                         onOpenQuickHub()
                     },
                     modifier = Modifier.testTag("sheet_quick_hub_btn")
+                )
+                ControlCenterActionRow(
+                    icon = Icons.Default.Sensors,
+                    title = stringResource(R.string.live_tool_node_title),
+                    subtitle = stringResource(R.string.live_tool_node_sub),
+                    accent = if (isNodeBroadcasting) NeonGreen else NeonCyan,
+                    trailingBadge = if (isNodeBroadcasting) stringResource(R.string.node_live_badge) else null,
+                    onClick = {
+                        onDismiss()
+                        onOpenCameraNode()
+                    },
+                    modifier = Modifier.testTag("sheet_camera_node_btn")
                 )
             }
 

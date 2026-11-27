@@ -181,6 +181,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _hubSelfTestResult = MutableStateFlow<String?>(null)
     val hubSelfTestResult: StateFlow<String?> = _hubSelfTestResult.asStateFlow()
 
+    val cameraNodeRuntime = com.example.node.CameraNodeRuntime.getInstance(application)
+    val nodeConfig: StateFlow<com.example.node.CameraNodeConfig> = cameraNodeRuntime.config
+    val nodeTelemetry: StateFlow<com.example.node.NodeTelemetrySnapshot> = cameraNodeRuntime.telemetry
+
+    private val _remoteNodesHealth = MutableStateFlow<Map<String, com.example.node.RemoteNodeHealth>>(emptyMap())
+    val remoteNodesHealth: StateFlow<Map<String, com.example.node.RemoteNodeHealth>> = _remoteNodesHealth.asStateFlow()
+
     val remoteHubServer = RemoteHubServer(
         backend = AndroidRemoteHubBackend(
             context = application,
@@ -193,6 +200,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             alertsProvider = { alerts.value },
             ptzActionDispatcher = { cam, action, pan, tilt, zoom, presetToken ->
                 executeRemoteHubPtzSync(cam, action, pan, tilt, zoom, presetToken)
+            },
+            nodeHealthProvider = { camId -> _remoteNodesHealth.value[camId] },
+            nodeCommandDispatcher = { cam, cmd, value ->
+                executeRemoteNodeCommandSync(cam, cmd, value)
             }
         )
     )
@@ -208,6 +219,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         observeFloatingRotationPersistence()
         observeKeepAliveService()
         observeRecordingErrors()
+        startRemoteNodesHealthPoller()
+        if (nodeConfig.value.role == com.example.node.DeviceNodeRole.CAMERA_NODE) {
+            _activeScreen.value = "node"
+        }
         viewModelScope.launch {
             delay(1_500L)
             val existing = withContext(Dispatchers.IO) { database.cameraDao().getEnabledCameras() }
@@ -1250,6 +1265,234 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             database.recordedClipDao().deleteClipById(id)
         }
+    }
+
+    // ==================== MULTI-DEVICE ANDROID CAMERA NODE CONTROLS ====================
+
+    fun setDeviceNodeRole(role: com.example.node.DeviceNodeRole) {
+        cameraNodeRuntime.updateConfig { it.copy(role = role) }
+        when (role) {
+            com.example.node.DeviceNodeRole.CAMERA_NODE -> {
+                _activeScreen.value = "node"
+            }
+            com.example.node.DeviceNodeRole.MASTER_NVR -> {
+                cameraNodeRuntime.stopNodePublishing()
+                if (_activeScreen.value == "node") {
+                    _activeScreen.value = "live"
+                }
+            }
+            com.example.node.DeviceNodeRole.HYBRID_MASTER_NODE -> {
+                // Keep user on current screen so they can start broadcasting and monitor NVR together
+            }
+        }
+    }
+
+    fun startLocalCameraNode(): Result<Unit> {
+        val result = cameraNodeRuntime.startNodePublishing()
+        result.onFailure { err ->
+            _localExportStatus.value = err.message
+        }
+        return result
+    }
+
+    fun stopLocalCameraNode() {
+        cameraNodeRuntime.stopNodePublishing()
+    }
+
+    fun updateLocalNodeConfig(transform: (com.example.node.CameraNodeConfig) -> com.example.node.CameraNodeConfig) {
+        cameraNodeRuntime.updateConfig(transform)
+    }
+
+    fun toggleLocalNodeTorch() {
+        val (_, msg) = cameraNodeRuntime.setTorch(null)
+        _localExportStatus.value = msg
+    }
+
+    fun switchLocalNodeLens() {
+        val (_, msg) = cameraNodeRuntime.switchLens(null)
+        _localExportStatus.value = msg
+    }
+
+    fun toggleLocalNodeSiren() {
+        val (_, msg) = cameraNodeRuntime.setSiren(null)
+        _localExportStatus.value = msg
+    }
+
+    fun setLocalNodeZoom(ratio: Float) {
+        cameraNodeRuntime.setZoom(ratio)
+    }
+
+    fun setLocalNodePreset(preset: com.example.node.NodeResolutionPreset) {
+        cameraNodeRuntime.setPreset(preset)
+    }
+
+    fun regenerateNodePin() {
+        val newPin = com.example.node.CameraNodePreferences.generateSixDigitPin()
+        cameraNodeRuntime.updateConfig { it.copy(pinCode = newPin) }
+    }
+
+    /**
+     * In Hybrid mode, adds this phone's own embedded RTSP server (`rtsp://127.0.0.1:<port>/live`)
+     * directly into the Master NVR camera grid so 4 phones = 4 cameras + NVR!
+     */
+    fun addThisDeviceCameraToNvrGrid() {
+        val app = getApplication<Application>()
+        val cfg = nodeConfig.value
+        val loopbackUrl = "rtsp://127.0.0.1:${cfg.rtspPort}${cfg.streamPath}"
+        viewModelScope.launch {
+            val existing = cameras.value.firstOrNull {
+                it.rtspUrl.equals(loopbackUrl, ignoreCase = true) ||
+                    it.id == "local_node_${cfg.nodeId}"
+            }
+            if (existing != null) {
+                _localExportStatus.value = AppLocaleManager.getString(app, R.string.node_already_in_grid)
+                _activeScreen.value = "live"
+                return@launch
+            }
+            val cam = CameraEntity(
+                id = "local_node_${cfg.nodeId}",
+                name = cfg.nodeName.ifBlank { "This Device Cam" },
+                rtspUrl = loopbackUrl,
+                username = if (cfg.requireAuth) cfg.username else "",
+                password = if (cfg.requireAuth) cfg.pinCode else "",
+                transport = RtspTransport.TCP,
+                quality = StreamQuality.MAIN_HD,
+                isMotionDetectionEnabled = true,
+                location = AppLocaleManager.getString(app, R.string.node_local_location_label),
+                onvifPort = cfg.controlPort
+            )
+            database.cameraDao().insertCamera(cam)
+            _localExportStatus.value = AppLocaleManager.getString(app, R.string.node_added_to_grid, cam.name)
+            _activeScreen.value = "live"
+        }
+    }
+
+    fun sendRemoteNodeCommand(camera: CameraEntity, command: String, value: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = executeRemoteNodeCommandSync(camera, command, value)
+            _localExportStatus.value = if (ok) "${camera.name}: $msg" else "${camera.name}: $msg"
+        }
+    }
+
+    private fun executeRemoteNodeCommandSync(
+        camera: CameraEntity,
+        command: String,
+        value: String
+    ): Pair<Boolean, String> {
+        val host = OnvifPtzClient.extractHost(camera.rtspUrl) ?: return false to "Invalid camera host"
+        // If pointing at this device itself (loopback or local LAN IP), dispatch directly to CameraNodeRuntime
+        val localTel = nodeTelemetry.value
+        val isLocalSelf = host == "127.0.0.1" || host == "localhost" ||
+            (localTel.isStreaming && host == localTel.ipAddress)
+        if (isLocalSelf) {
+            val res = when (command.lowercase()) {
+                "torch" -> cameraNodeRuntime.setTorch(null)
+                "lens" -> cameraNodeRuntime.switchLens(null)
+                "siren" -> cameraNodeRuntime.setSiren(null)
+                "zoom" -> cameraNodeRuntime.setZoom(value.toFloatOrNull() ?: 1.0f)
+                else -> false to "Unknown command: $command"
+            }
+            refreshSingleNodeHealthSync(camera)
+            return res
+        }
+
+        val controlPort = _remoteNodesHealth.value[camera.id]?.controlPort
+            ?: if (camera.onvifPort in 1024..65535 && camera.onvifPort != 2020 && camera.onvifPort != 8000) {
+                camera.onvifPort
+            } else {
+                com.example.node.CameraNodeConfig.DEFAULT_CONTROL_PORT
+            }
+        val endpoint = when (command.lowercase()) {
+            "torch" -> "/api/node/torch"
+            "lens" -> "/api/node/lens"
+            "siren" -> "/api/node/siren"
+            "zoom" -> "/api/node/zoom"
+            else -> return false to "Unknown node command: $command"
+        }
+        val jsonPayload = if (command.equals("zoom", ignoreCase = true)) {
+            val ratio = (value.toFloatOrNull() ?: 1.0f).coerceIn(1.0f, 5.0f)
+            String.format(java.util.Locale.US, """{"ratio":%.2f}""", ratio)
+        } else {
+            "{}"
+        }
+        val result = com.example.node.RemoteNodeClient.sendCommandSync(
+            host = host,
+            endpointPath = endpoint,
+            jsonPayload = jsonPayload,
+            controlPort = controlPort,
+            pinCode = camera.password
+        )
+        return result.fold(
+            onSuccess = { updated ->
+                if (updated != null) {
+                    _remoteNodesHealth.value = _remoteNodesHealth.value + (camera.id to updated)
+                }
+                true to "OK ($command)"
+            },
+            onFailure = { err ->
+                false to (err.message ?: "Node unreachable")
+            }
+        )
+    }
+
+    private fun startRemoteNodesHealthPoller() {
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                val list = cameras.value
+                if (list.isNotEmpty()) {
+                    val updated = _remoteNodesHealth.value.toMutableMap()
+                    val validIds = list.map { it.id }.toSet()
+                    updated.keys.retainAll(validIds)
+                    for (cam in list) {
+                        val health = fetchNodeHealthForCameraSync(cam)
+                        if (health != null) {
+                            updated[cam.id] = health
+                        }
+                    }
+                    _remoteNodesHealth.value = updated
+                }
+                delay(12_000L)
+            }
+        }
+    }
+
+    private fun refreshSingleNodeHealthSync(cam: CameraEntity) {
+        val health = fetchNodeHealthForCameraSync(cam) ?: return
+        _remoteNodesHealth.value = _remoteNodesHealth.value + (cam.id to health)
+    }
+
+    private fun fetchNodeHealthForCameraSync(cam: CameraEntity): com.example.node.RemoteNodeHealth? {
+        val host = OnvifPtzClient.extractHost(cam.rtspUrl) ?: return null
+        val localTel = nodeTelemetry.value
+        if (host == "127.0.0.1" || host == "localhost" || (localTel.isStreaming && host == localTel.ipAddress)) {
+            if (!localTel.isStreaming) return null
+            return com.example.node.RemoteNodeHealth(
+                host = host,
+                controlPort = localTel.controlPort,
+                nodeId = localTel.nodeId,
+                nodeName = localTel.nodeName,
+                rtspUrl = localTel.rtspUrl,
+                isStreaming = localTel.isStreaming,
+                activeClients = localTel.activeClients,
+                lensFacing = localTel.lensFacing,
+                torchEnabled = localTel.torchEnabled,
+                sirenActive = localTel.sirenActive,
+                zoomRatio = localTel.zoomRatio,
+                batteryPercent = localTel.batteryPercent,
+                isCharging = localTel.isCharging,
+                batteryTempC = localTel.batteryTempC,
+                wifiRssiDbm = localTel.wifiRssiDbm,
+                thermalLevel = localTel.thermalLevel,
+                lowBatteryWarning = localTel.lowBatteryWarning,
+                requiresAuth = localTel.requiresAuth
+            )
+        }
+        val candidatePort = if (cam.onvifPort in 1024..65535 && cam.onvifPort != 2020 && cam.onvifPort != 8000) {
+            cam.onvifPort
+        } else {
+            com.example.node.CameraNodeConfig.DEFAULT_CONTROL_PORT
+        }
+        return com.example.node.RemoteNodeClient.fetchStatusSync(host, candidatePort, timeoutMs = 800)
     }
 
     override fun onCleared() {

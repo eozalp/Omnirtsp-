@@ -120,8 +120,30 @@ class CameraDiscoveryEngine(
                     // MulticastLock optional on Ethernet / restricted ROMs
                 }
 
-                // Step 1: Parallel ONVIF WS-Discovery (UDP 3702) + RTSP Subnet Port Probe (554 / 8554)
+                // Step 1: Parallel OmniView Node UDP Beacon + ONVIF WS-Discovery (UDP 3702) + RTSP Subnet Port Probe (554 / 8554)
                 coroutineScope {
+                    val nodeBeaconJob = async {
+                        com.example.node.CameraNodeUdpBeacon.discoverNodesOnLan(localIpv4s).forEach { node ->
+                            val tempText = if (node.batteryTempC > 0f) " • ${String.format("%.0f°C", node.batteryTempC)}" else ""
+                            val methodLabel = "OmniView Node • 🔋${node.batteryPercent}%$tempText"
+                            val cam = DiscoveredCamera(
+                                id = "node_${node.host}",
+                                ipAddress = node.host,
+                                rtspPort = com.example.node.CameraNodeConfig.DEFAULT_RTSP_PORT,
+                                onvifPort = node.controlPort,
+                                name = node.nodeName.ifBlank { "OmniCam (${node.host.substringAfterLast('.')})" },
+                                manufacturer = "OmniView Android Node",
+                                suggestedRtspUrl = node.rtspUrl,
+                                discoveryMethod = methodLabel,
+                                onvifDeviceServiceUrl = "",
+                                exactStreamUriFound = true
+                            )
+                            discoveredByIp.merge(cam.ipAddress, cam) { existing, incoming ->
+                                mergeDiscovered(incoming, existing)
+                            }
+                        }
+                    }
+
                     val wsJob = async {
                         runWsDiscovery(localIpv4s).forEach { cam ->
                             discoveredByIp.merge(cam.ipAddress, cam) { existing, incoming ->
@@ -138,6 +160,7 @@ class CameraDiscoveryEngine(
                         }
                     }
 
+                    nodeBeaconJob.await()
                     wsJob.await()
                     rtspJob.await()
                 }
@@ -536,6 +559,8 @@ class CameraDiscoveryEngine(
         fun detectBrandHint(text: String): BrandHint? {
             val lower = text.lowercase()
             return when {
+                lower.contains("omniview-node") || lower.contains("omniview_camera_node") ->
+                    BrandHint("OmniView Android Node", "/live", com.example.node.CameraNodeConfig.DEFAULT_CONTROL_PORT)
                 lower.contains("hikvision") || lower.contains("ds-2cd") ->
                     BrandHint("Hikvision", "/Streaming/Channels/101", 80)
                 lower.contains("dahua") || lower.contains("amcrest") || lower.contains("lorex") ->

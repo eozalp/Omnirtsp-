@@ -46,21 +46,25 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Camera
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ControlCamera
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
@@ -176,6 +180,8 @@ fun LiveMultiCamScreen(
     val hubState by viewModel.hubServerState.collectAsState()
     val isShuttingDown by viewModel.isShuttingDown.collectAsState()
     val localExportStatus by viewModel.localExportStatus.collectAsState()
+    val nodeTelemetry by viewModel.nodeTelemetry.collectAsState()
+    val remoteNodesHealth by viewModel.remoteNodesHealth.collectAsState()
 
     var showCameraDialog by remember { mutableStateOf(false) }
     var cameraToEdit by remember { mutableStateOf<CameraEntity?>(null) }
@@ -353,7 +359,9 @@ fun LiveMultiCamScreen(
                 val findCamerasLabel = stringResource(R.string.live_find_network_cameras)
                 val allRecording = cameras.isNotEmpty() && recordingCameras.size >= cameras.size
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_quick_actions_row"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item(key = "scan_lan") {
@@ -416,6 +424,17 @@ fun LiveMultiCamScreen(
                                 modifier = Modifier.testTag("record_all_toggle_btn")
                             )
                         }
+                    }
+
+                    item(key = "camera_node_mode") {
+                        OmniQuickActionChip(
+                            label = stringResource(R.string.node_quick_chip),
+                            icon = Icons.Default.Sensors,
+                            active = nodeTelemetry.isStreaming,
+                            accent = if (nodeTelemetry.isStreaming) NeonGreen else NeonCyan,
+                            onClick = { viewModel.navigateTo("node") },
+                            modifier = Modifier.testTag("open_camera_node_btn")
+                        )
                     }
 
                     item(key = "control_center") {
@@ -803,6 +822,33 @@ fun LiveMultiCamScreen(
                                         )
                                     }
 
+                                    // Live Android Camera Node Eco Telemetry Pill (battery % + temp °C)
+                                    val nodeHealth = remoteNodesHealth[camera.id]
+                                    if (nodeHealth != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color.Black.copy(alpha = 0.72f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (nodeHealth.lowBatteryWarning) NeonRed.copy(alpha = 0.7f) else NeonGreen.copy(alpha = 0.55f)
+                                            ),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(6.dp)
+                                                .testTag("node_health_pill_${camera.id}")
+                                        ) {
+                                            val chargeMark = if (nodeHealth.isCharging) "⚡" else ""
+                                            val tempStr = if (nodeHealth.batteryTempC > 0f) " • ${String.format("%.0f°C", nodeHealth.batteryTempC)}" else ""
+                                            Text(
+                                                text = "NODE ${nodeHealth.batteryPercent}%$chargeMark$tempStr",
+                                                color = if (nodeHealth.lowBatteryWarning) NeonRed else NeonGreen,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+
                                     // Corner drag-to-resize grip
                                     Box(
                                         modifier = Modifier
@@ -1002,9 +1048,64 @@ fun LiveMultiCamScreen(
                                                 onDismissRequest = { menuExpanded = false },
                                                 containerColor = SurveillanceCardBg
                                             ) {
+                                                val remoteNode = remoteNodesHealth[camera.id]
+                                                if (remoteNode != null) {
+                                                    OmniMenuDividerHeader(
+                                                        label = stringResource(R.string.node_remote_cat),
+                                                        showTopDivider = false
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                stringResource(R.string.node_remote_torch),
+                                                                color = if (remoteNode.torchEnabled) NeonAmber else TextPrimary
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Default.FlashlightOn,
+                                                                contentDescription = null,
+                                                                tint = if (remoteNode.torchEnabled) NeonAmber else NeonCyan
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            viewModel.sendRemoteNodeCommand(camera, "torch")
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.node_remote_lens), color = TextPrimary) },
+                                                        leadingIcon = {
+                                                            Icon(Icons.Default.Cameraswitch, contentDescription = null, tint = NeonCyan)
+                                                        },
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            viewModel.sendRemoteNodeCommand(camera, "lens")
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                stringResource(R.string.node_remote_siren),
+                                                                color = if (remoteNode.sirenActive) NeonRed else TextPrimary
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Default.NotificationsActive,
+                                                                contentDescription = null,
+                                                                tint = if (remoteNode.sirenActive) NeonRed else NeonAmber
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            viewModel.sendRemoteNodeCommand(camera, "siren")
+                                                        }
+                                                    )
+                                                }
                                                 OmniMenuDividerHeader(
                                                     label = stringResource(R.string.live_cam_cat_view),
-                                                    showTopDivider = false
+                                                    showTopDivider = remoteNode != null
                                                 )
                                                 DropdownMenuItem(
                                                     text = { Text(stringResource(R.string.live_menu_fullscreen), color = TextPrimary) },
@@ -1115,6 +1216,7 @@ fun LiveMultiCamScreen(
                 totalCameras = cameras.size,
                 isHubRunning = hubState.isRunning,
                 hasVpnEndpoint = hubState.vpnEndpoints.isNotEmpty(),
+                isNodeBroadcasting = nodeTelemetry.isStreaming,
                 onToggleGrid = { viewModel.setGridColumns(if (gridColumns == 1) 2 else 1) },
                 onToggleTechnicalDetails = { viewModel.toggleTechnicalDetails() },
                 onToggleTvMode = { viewModel.toggleTvMode() },
@@ -1149,6 +1251,9 @@ fun LiveMultiCamScreen(
                     quickHubCopyNotice = null
                     viewModel.refreshHubNetworkEndpoints()
                     showQuickHubDialog = true
+                },
+                onOpenCameraNode = {
+                    viewModel.navigateTo("node")
                 },
                 onDismiss = { showControlCenterSheet = false }
             )

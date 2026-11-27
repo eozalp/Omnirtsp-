@@ -104,6 +104,7 @@ class SurveillanceRuntime private constructor(private val app: Application) {
         runCatching {
             recordingSchedulerEngine.stopAllRecordingsAndFlush(timeoutMs = timeoutMs)
         }
+        runCatching { com.example.node.CameraNodeRuntime.getIfInitialized()?.stopNodePublishing() }
         runCatching { SurveillanceKeepAliveService.stop(app) }
         runCatching { motionDetectionEngine.release() }
         runCatching { streamManager.releaseAll() }

@@ -72,8 +72,9 @@ android {
         it.jvmArgs("-XX:MaxMetaspaceSize=512m", "-XX:+HeapDumpOnOutOfMemoryError")
         it.systemProperty(
           "robolectric.dependency.repo.url",
-          System.getProperty("robolectric.dependency.repo.url")
-            ?: "https://maven-central.storage-download.googleapis.com/maven2"
+          providers.systemProperty("robolectric.dependency.repo.url")
+            .orElse("https://maven-central.storage-download.googleapis.com/maven2")
+            .get()
         )
         it.testLogging {
           events("failed", "skipped")

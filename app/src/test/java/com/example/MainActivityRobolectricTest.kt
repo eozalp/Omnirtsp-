@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import com.example.i18n.AppLocaleManager
@@ -30,6 +31,9 @@ class MainActivityRobolectricTest {
     fun resetLocale() {
         AppLocaleManager.setLanguage(composeTestRule.activity, AppLocaleManager.LANG_ENGLISH)
         com.example.service.FloatingOverlayStateHolder.setGlobalMuted(composeTestRule.activity, false)
+        com.example.node.CameraNodeRuntime.getInstance(composeTestRule.activity).updateConfig {
+            it.copy(role = com.example.node.DeviceNodeRole.MASTER_NVR)
+        }
         composeTestRule.waitForIdle()
     }
 
@@ -113,7 +117,9 @@ class MainActivityRobolectricTest {
         composeTestRule.waitForIdle()
 
         // Open classified Live Control Center sheet via quick action chip
-        composeTestRule.onNodeWithTag("live_control_center_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("live_quick_actions_row").performScrollToKey("control_center")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("live_control_center_btn").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("live_control_center_sheet").assertIsDisplayed()
@@ -158,6 +164,36 @@ class MainActivityRobolectricTest {
         composeTestRule.onNodeWithTag("storage_tab_system").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("language_selector_card").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun cameraNodeStudio_switchesRoles_andActivatesOledBlackout() {
+        composeTestRule.waitForIdle()
+
+        // Open Camera Node Studio from Live quick action chip
+        composeTestRule.onNodeWithTag("live_quick_actions_row").performScrollToKey("camera_node_mode")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("open_camera_node_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("camera_node_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("node_role_master").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("node_role_camera").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("node_role_hybrid").assertIsDisplayed()
+
+        // Switch to Hybrid (Master + Camera) and verify 1-tap self-add CTA renders
+        composeTestRule.onNodeWithTag("node_role_hybrid").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("camera_node_list").performScrollToKey("pairing_section")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("node_add_self_to_grid_btn").assertIsDisplayed()
+
+        // Scroll back to broadcast hero and activate OLED Blackout overlay from quick action chip
+        composeTestRule.onNodeWithTag("camera_node_list").performScrollToKey("broadcast_hero")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("node_blackout_btn").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("node_oled_blackout_overlay").assertIsDisplayed()
     }
 }
 

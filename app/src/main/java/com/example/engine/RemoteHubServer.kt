@@ -156,7 +156,14 @@ data class HubCameraSnapshot(
     val bitrateKbps: Int,
     val resolution: String,
     val codec: String,
-    val isRecording: Boolean
+    val isRecording: Boolean,
+    val isAndroidNode: Boolean = false,
+    val nodeBatteryPercent: Int = -1,
+    val nodeTempC: Float = 0f,
+    val nodeIsCharging: Boolean = false,
+    val nodeTorchEnabled: Boolean = false,
+    val nodeSirenActive: Boolean = false,
+    val nodeLensFacing: String = "BACK"
 )
 
 data class HubClipSnapshot(
@@ -213,6 +220,8 @@ interface RemoteHubBackend {
     fun startRecording(cameraId: String): Boolean
     fun stopRecording(cameraId: String): Boolean
     fun triggerSnapshot(cameraId: String): Boolean
+    fun performNodeCommand(cameraId: String, command: String, value: String = ""): Pair<Boolean, String> =
+        false to "Not an Android Camera Node"
 }
 
 /**
@@ -796,7 +805,7 @@ class RemoteHubServer(
             path == "/api/cameras" && method == "GET" -> {
                 val cameras = backend.getCameras()
                 val camsJson = cameras.joinToString(",", "[", "]") { cam ->
-                    """{"id":${jsonStr(cam.id)},"name":${jsonStr(cam.name)},"location":${jsonStr(cam.location)},"onvifPort":${cam.onvifPort},"rotationDegrees":${cam.rotationDegrees},"isMotionDetectionEnabled":${cam.isMotionDetectionEnabled},"isLive":${cam.isLive},"isReconnecting":${cam.isReconnecting},"fps":${cam.fps},"bitrateKbps":${cam.bitrateKbps},"resolution":${jsonStr(cam.resolution)},"codec":${jsonStr(cam.codec)},"isRecording":${cam.isRecording}}"""
+                    """{"id":${jsonStr(cam.id)},"name":${jsonStr(cam.name)},"location":${jsonStr(cam.location)},"onvifPort":${cam.onvifPort},"rotationDegrees":${cam.rotationDegrees},"isMotionDetectionEnabled":${cam.isMotionDetectionEnabled},"isLive":${cam.isLive},"isReconnecting":${cam.isReconnecting},"fps":${cam.fps},"bitrateKbps":${cam.bitrateKbps},"resolution":${jsonStr(cam.resolution)},"codec":${jsonStr(cam.codec)},"isRecording":${cam.isRecording},"isAndroidNode":${cam.isAndroidNode},"nodeBatteryPercent":${cam.nodeBatteryPercent},"nodeTempC":${String.format(Locale.US, "%.1f", cam.nodeTempC)},"nodeIsCharging":${cam.nodeIsCharging},"nodeTorchEnabled":${cam.nodeTorchEnabled},"nodeSirenActive":${cam.nodeSirenActive},"nodeLensFacing":${jsonStr(cam.nodeLensFacing)}}"""
                 }
                 sendTextResponse(output, 200, "OK", """{"cameras":$camsJson}""", "application/json; charset=utf-8")
             }
@@ -876,6 +885,20 @@ class RemoteHubServer(
                 val triggered = backend.triggerSnapshot(cameraId)
                 val body = """{"ok":$triggered}"""
                 sendTextResponse(output, if (triggered) 200 else 404, if (triggered) "OK" else "Not Found", body, "application/json; charset=utf-8")
+            }
+
+            path.startsWith("/api/cameras/") && path.endsWith("/node") && method == "POST" -> {
+                if (!_state.value.allowRemoteControl) {
+                    sendTextResponse(output, 403, "Forbidden", """{"error":"Remote control disabled on hub"}""", "application/json")
+                    return
+                }
+                val cameraId = path.removePrefix("/api/cameras/").removeSuffix("/node").trim('/')
+                val rawBody = request.body.toString(StandardCharsets.UTF_8)
+                val cmd = extractJsonString(rawBody, "command").orEmpty()
+                val value = extractJsonString(rawBody, "value").orEmpty()
+                val (ok, msg) = backend.performNodeCommand(cameraId, cmd, value)
+                val body = """{"ok":$ok,"message":${jsonStr(msg)}}"""
+                sendTextResponse(output, if (ok) 200 else 400, if (ok) "OK" else "Bad Request", body, "application/json; charset=utf-8")
             }
 
             path == "/api/clips" && method == "GET" -> {
@@ -1698,7 +1721,9 @@ class AndroidRemoteHubBackend(
     private val camerasProvider: () -> List<CameraEntity>,
     private val clipsProvider: () -> List<RecordedClipEntity>,
     private val alertsProvider: () -> List<MotionAlertEntity>,
-    private val ptzActionDispatcher: (CameraEntity, String, Float, Float, Float, String) -> Pair<Boolean, String>
+    private val ptzActionDispatcher: (CameraEntity, String, Float, Float, Float, String) -> Pair<Boolean, String>,
+    private val nodeHealthProvider: (String) -> com.example.node.RemoteNodeHealth? = { null },
+    private val nodeCommandDispatcher: (CameraEntity, String, String) -> Pair<Boolean, String> = { _, _, _ -> false to "Not supported" }
 ) : RemoteHubBackend {
 
     private data class CachedJpegFrame(
@@ -1779,6 +1804,7 @@ class AndroidRemoteHubBackend(
         val recordingIds = recordingSchedulerEngine.currentlyRecordingCameras.value
         return camerasProvider().map { cam ->
             val t: StreamTelemetry = streamManager.getTelemetryFlow(cam.id).value
+            val nh = nodeHealthProvider(cam.id)
             HubCameraSnapshot(
                 id = cam.id,
                 name = cam.name,
@@ -1792,7 +1818,14 @@ class AndroidRemoteHubBackend(
                 bitrateKbps = t.bitrateKbps,
                 resolution = t.resolution,
                 codec = t.codec,
-                isRecording = recordingIds.contains(cam.id) || t.isRecording
+                isRecording = recordingIds.contains(cam.id) || t.isRecording,
+                isAndroidNode = nh != null,
+                nodeBatteryPercent = nh?.batteryPercent ?: -1,
+                nodeTempC = nh?.batteryTempC ?: 0f,
+                nodeIsCharging = nh?.isCharging ?: false,
+                nodeTorchEnabled = nh?.torchEnabled ?: false,
+                nodeSirenActive = nh?.sirenActive ?: false,
+                nodeLensFacing = nh?.lensFacing?.name ?: "BACK"
             )
         }
     }
@@ -1963,5 +1996,11 @@ class AndroidRemoteHubBackend(
         } finally {
             if (!bmp.isRecycled) bmp.recycle()
         }
+    }
+
+    override fun performNodeCommand(cameraId: String, command: String, value: String): Pair<Boolean, String> {
+        val cam = camerasProvider().firstOrNull { it.id == cameraId }
+            ?: return false to "Camera not found"
+        return nodeCommandDispatcher(cam, command, value)
     }
 }
