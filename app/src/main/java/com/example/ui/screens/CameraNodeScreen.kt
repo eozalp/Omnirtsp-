@@ -6,9 +6,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.view.Surface
 import android.view.TextureView
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -30,10 +34,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToQueue
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -60,6 +65,7 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -77,6 +83,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +91,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -95,6 +103,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.node.CameraPreviewTransform
 import com.example.node.DeviceNodeRole
 import com.example.node.NodeLensFacing
 import com.example.node.NodeResolutionPreset
@@ -247,92 +256,99 @@ fun CameraNodeScreen(
                     }
                 )
 
-                LazyColumn(
+                val scrollState = rememberScrollState()
+                val isPortraitScreen = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+
+                // Use Column + verticalScroll instead of LazyColumn so TextureView stays mounted
+                // during scrolling and never tears down / restarts the Camera2 capture session.
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp)
                         .testTag("camera_node_list"),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // 1. DEVICE ROLE IN MESH (Master NVR | Camera Node | Hybrid)
-                    item(key = "role_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MenuCategoryHeader(
-                                title = stringResource(R.string.node_cat_role),
-                                icon = Icons.Default.Sensors,
-                                accent = NeonCyan
-                            )
-                            OmniSegmentedBar(
-                                tabs = listOf(
-                                    OmniSegmentTab(
-                                        id = DeviceNodeRole.MASTER_NVR.name,
-                                        label = stringResource(R.string.node_role_master),
-                                        icon = Icons.Default.GridView,
-                                        testTag = "node_role_master"
-                                    ),
-                                    OmniSegmentTab(
-                                        id = DeviceNodeRole.CAMERA_NODE.name,
-                                        label = stringResource(R.string.node_role_camera),
-                                        icon = Icons.Default.Videocam,
-                                        testTag = "node_role_camera"
-                                    ),
-                                    OmniSegmentTab(
-                                        id = DeviceNodeRole.HYBRID_MASTER_NODE.name,
-                                        label = stringResource(R.string.node_role_hybrid),
-                                        icon = Icons.Default.Eco,
-                                        testTag = "node_role_hybrid"
-                                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MenuCategoryHeader(
+                            title = stringResource(R.string.node_cat_role),
+                            icon = Icons.Default.Sensors,
+                            accent = NeonCyan
+                        )
+                        OmniSegmentedBar(
+                            tabs = listOf(
+                                OmniSegmentTab(
+                                    id = DeviceNodeRole.MASTER_NVR.name,
+                                    label = stringResource(R.string.node_role_master),
+                                    icon = Icons.Default.GridView,
+                                    testTag = "node_role_master"
                                 ),
-                                selectedId = nodeConfig.role.name,
-                                onSelect = { selected ->
-                                    val role = runCatching { DeviceNodeRole.valueOf(selected) }
-                                        .getOrDefault(DeviceNodeRole.MASTER_NVR)
-                                    viewModel.setDeviceNodeRole(role)
-                                }
-                            )
-                            Text(
-                                text = when (nodeConfig.role) {
-                                    DeviceNodeRole.MASTER_NVR -> stringResource(R.string.node_role_master_desc)
-                                    DeviceNodeRole.CAMERA_NODE -> stringResource(R.string.node_role_camera_desc)
-                                    DeviceNodeRole.HYBRID_MASTER_NODE -> stringResource(R.string.node_role_hybrid_desc)
-                                },
-                                color = TextSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                        }
+                                OmniSegmentTab(
+                                    id = DeviceNodeRole.CAMERA_NODE.name,
+                                    label = stringResource(R.string.node_role_camera),
+                                    icon = Icons.Default.Videocam,
+                                    testTag = "node_role_camera"
+                                ),
+                                OmniSegmentTab(
+                                    id = DeviceNodeRole.HYBRID_MASTER_NODE.name,
+                                    label = stringResource(R.string.node_role_hybrid),
+                                    icon = Icons.Default.Eco,
+                                    testTag = "node_role_hybrid"
+                                )
+                            ),
+                            selectedId = nodeConfig.role.name,
+                            onSelect = { selected ->
+                                val role = runCatching { DeviceNodeRole.valueOf(selected) }
+                                    .getOrDefault(DeviceNodeRole.MASTER_NVR)
+                                viewModel.setDeviceNodeRole(role)
+                            }
+                        )
+                        Text(
+                            text = when (nodeConfig.role) {
+                                DeviceNodeRole.MASTER_NVR -> stringResource(R.string.node_role_master_desc)
+                                DeviceNodeRole.CAMERA_NODE -> stringResource(R.string.node_role_camera_desc)
+                                DeviceNodeRole.HYBRID_MASTER_NODE -> stringResource(R.string.node_role_hybrid_desc)
+                            },
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
                     }
 
                     // 2. LIVE PREVIEW & BROADCAST CONTROL CARD
-                    item(key = "broadcast_hero") {
-                        OmniSurfaceCard(
-                            borderColor = when {
-                                telemetry.sirenActive -> NeonRed.copy(alpha = 0.7f)
-                                telemetry.isStreaming -> NeonGreen.copy(alpha = 0.55f)
-                                else -> SurveillanceBorder
-                            },
-                            contentPadding = PaddingValues(12.dp),
-                            modifier = Modifier.testTag("node_broadcast_card")
+                    OmniSurfaceCard(
+                        borderColor = when {
+                            telemetry.sirenActive -> NeonRed.copy(alpha = 0.7f)
+                            telemetry.isStreaming -> NeonGreen.copy(alpha = 0.55f)
+                            else -> SurveillanceBorder
+                        },
+                        contentPadding = PaddingValues(12.dp),
+                        modifier = Modifier.testTag("node_broadcast_card")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(if (isPortraitScreen) 4f / 3f else 16f / 9f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF05080F))
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF05080F))
-                            ) {
-                                if (telemetry.isStreaming && hasCameraPermission) {
-                                    NodeCameraPreviewTexture(
-                                        onSurfaceAvailable = { surface ->
-                                            viewModel.cameraNodeRuntime.attachPreviewSurface(surface)
-                                        },
-                                        onSurfaceDestroyed = {
-                                            viewModel.cameraNodeRuntime.attachPreviewSurface(null)
-                                        },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
+                            if (telemetry.isStreaming && hasCameraPermission) {
+                                NodeCameraPreviewTexture(
+                                    previewWidth = telemetry.previewWidth,
+                                    previewHeight = telemetry.previewHeight,
+                                    sensorOrientation = telemetry.sensorOrientation,
+                                    lensFacing = telemetry.lensFacing,
+                                    onSurfaceAvailable = { surface ->
+                                        viewModel.cameraNodeRuntime.attachPreviewSurface(surface)
+                                    },
+                                    onSurfaceDestroyed = {
+                                        viewModel.cameraNodeRuntime.attachPreviewSurface(null)
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
                                     // Atmospheric Standby Preview Surface
                                     Box(
                                         modifier = Modifier
@@ -461,9 +477,12 @@ fun CameraNodeScreen(
                                             viewModel.startLocalCameraNode()
                                         }
                                     },
+                                    enabled = !telemetry.isStarting,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (telemetry.isStreaming) NeonRed else NeonGreen,
-                                        contentColor = if (telemetry.isStreaming) Color.White else Color.Black
+                                        contentColor = if (telemetry.isStreaming) Color.White else Color.Black,
+                                        disabledContainerColor = NeonCyan.copy(alpha = 0.35f),
+                                        disabledContentColor = TextPrimary
                                     ),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
@@ -471,26 +490,41 @@ fun CameraNodeScreen(
                                         .defaultMinSize(minHeight = 48.dp)
                                         .testTag("node_toggle_broadcast_btn")
                                 ) {
-                                    Icon(
-                                        imageVector = if (telemetry.isStreaming) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = if (telemetry.isStreaming) {
-                                            stringResource(R.string.node_stop_broadcast)
-                                        } else {
-                                            stringResource(R.string.node_start_broadcast)
-                                        },
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                                    if (telemetry.isStarting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = TextPrimary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "${stringResource(R.string.node_start_broadcast)}...",
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (telemetry.isStreaming) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (telemetry.isStreaming) {
+                                                stringResource(R.string.node_stop_broadcast)
+                                            } else {
+                                                stringResource(R.string.node_start_broadcast)
+                                            },
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
                                 }
                             }
 
                             // Quick Hardware Controls Strip
                             LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("node_quick_controls_row"),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 item(key = "torch") {
@@ -558,17 +592,15 @@ fun CameraNodeScreen(
                                 }
                             }
                         }
-                    }
 
                     // 3. RTSP STREAM & ZERO-CONFIG MESH PAIRING CARD
-                    item(key = "pairing_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MenuCategoryHeader(
-                                title = stringResource(R.string.node_cat_pairing),
-                                icon = Icons.Default.Router,
-                                accent = NeonCyan
-                            )
-                            OmniSurfaceCard(modifier = Modifier.testTag("node_pairing_card")) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MenuCategoryHeader(
+                            title = stringResource(R.string.node_cat_pairing),
+                            icon = Icons.Default.Router,
+                            accent = NeonCyan
+                        )
+                        OmniSurfaceCard(modifier = Modifier.testTag("node_pairing_card")) {
                                 // Zero-config auto-discovery badge
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -766,17 +798,15 @@ fun CameraNodeScreen(
                                 }
                             }
                         }
-                    }
 
                     // 4. ECO 24/7 SURVIVAL, THERMAL GUARD & QUALITY CARD
-                    item(key = "eco_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MenuCategoryHeader(
-                                title = stringResource(R.string.node_cat_eco),
-                                icon = Icons.Default.Eco,
-                                accent = NeonGreen
-                            )
-                            OmniSurfaceCard(modifier = Modifier.testTag("node_eco_card")) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MenuCategoryHeader(
+                            title = stringResource(R.string.node_cat_eco),
+                            icon = Icons.Default.Eco,
+                            accent = NeonGreen
+                        )
+                        OmniSurfaceCard(modifier = Modifier.testTag("node_eco_card")) {
                                 // Live Health Metrics Row
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -946,7 +976,6 @@ fun CameraNodeScreen(
                                 }
                             }
                         }
-                    }
                 }
             }
         }
@@ -1011,10 +1040,45 @@ private fun NodeMetricPill(
 
 @Composable
 private fun NodeCameraPreviewTexture(
+    previewWidth: Int,
+    previewHeight: Int,
+    sensorOrientation: Int,
+    lensFacing: NodeLensFacing,
     onSurfaceAvailable: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val previewWidthState by rememberUpdatedState(previewWidth)
+    val previewHeightState by rememberUpdatedState(previewHeight)
+    val sensorOrientationState by rememberUpdatedState(sensorOrientation)
+    val lensFacingState by rememberUpdatedState(lensFacing)
+
+    fun applyPreviewMatrix(tv: TextureView, vw: Int, vh: Int) {
+        if (vw <= 0 || vh <= 0) return
+        val pw = previewWidthState.coerceAtLeast(16)
+        val ph = previewHeightState.coerceAtLeast(16)
+        runCatching { tv.surfaceTexture?.setDefaultBufferSize(pw, ph) }
+        val displayRotationDeg = resolveDisplayRotationDegrees(tv.context)
+        val params = CameraPreviewTransform.computePreviewTransform(
+            viewWidth = vw,
+            viewHeight = vh,
+            bufferWidth = pw,
+            bufferHeight = ph,
+            displayRotationDegrees = displayRotationDeg,
+            sensorOrientation = sensorOrientationState,
+            isFrontCamera = lensFacingState == NodeLensFacing.FRONT,
+            centerCrop = false
+        )
+        val matrix = Matrix()
+        val cx = vw / 2f
+        val cy = vh / 2f
+        matrix.postScale(params.scaleX, params.scaleY, cx, cy)
+        if (params.rotationDegrees != 0f) {
+            matrix.postRotate(params.rotationDegrees, cx, cy)
+        }
+        tv.setTransform(matrix)
+    }
+
     DisposableEffect(Unit) {
         onDispose { onSurfaceDestroyed() }
     }
@@ -1024,12 +1088,21 @@ private fun NodeCameraPreviewTexture(
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     private var boundSurface: Surface? = null
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                        runCatching {
+                            st.setDefaultBufferSize(
+                                previewWidthState.coerceAtLeast(16),
+                                previewHeightState.coerceAtLeast(16)
+                            )
+                        }
+                        applyPreviewMatrix(this@apply, w, h)
                         val s = Surface(st)
                         boundSurface = s
                         onSurfaceAvailable(s)
                     }
 
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                        applyPreviewMatrix(this@apply, w, h)
+                    }
 
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                         onSurfaceDestroyed()
@@ -1042,8 +1115,33 @@ private fun NodeCameraPreviewTexture(
                 }
             }
         },
+        update = { tv ->
+            if (tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                applyPreviewMatrix(tv, tv.width, tv.height)
+            }
+        },
         modifier = modifier
     )
+}
+
+private fun resolveDisplayRotationDegrees(context: Context): Int {
+    val rotation = runCatching {
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { context.display }.getOrNull()
+        } else {
+            null
+        }
+        display?.rotation ?: run {
+            @Suppress("DEPRECATION")
+            (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
+        }
+    }.getOrNull() ?: Surface.ROTATION_0
+    return when (rotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
 }
 
 @Composable

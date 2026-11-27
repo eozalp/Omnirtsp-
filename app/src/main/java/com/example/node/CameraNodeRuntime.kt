@@ -24,6 +24,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Process-wide coordinator for the OmniView Android Camera Node stack:
@@ -32,10 +34,19 @@ import java.net.NetworkInterface
  * - CameraNodeControlServer (HTTP remote telemetry + Torch/Lens/Zoom/Siren API)
  * - Dual-layer Zero-Config Discovery (Android NsdManager mDNS + UDP Broadcast Beacon)
  * - Eco Thermal Guard (auto quality throttling when spare Android gets hot)
+ *
+ * All heavy lifecycle operations (Camera2 open/close, MediaCodec init/teardown, ServerSocket binds,
+ * NSD registration) are strictly serialized on a single background executor so the Main/UI thread
+ * NEVER blocks or triggers ANRs.
  */
 class CameraNodeRuntime private constructor(private val app: Application) : CameraNodeControlHandler {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val nodeOpExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OmniView-NodeOps").apply { isDaemon = true }
+    }
+    private val startInFlight = AtomicBoolean(false)
+
     private val _config = MutableStateFlow(CameraNodePreferences.load(app))
     val config: StateFlow<CameraNodeConfig> = _config.asStateFlow()
 
@@ -44,7 +55,7 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
             nodeId = _config.value.nodeId,
             nodeName = _config.value.nodeName,
             role = _config.value.role,
-            ipAddress = resolveBestLanIp(),
+            ipAddress = "127.0.0.1",
             rtspPort = _config.value.rtspPort,
             controlPort = _config.value.controlPort,
             streamPath = _config.value.streamPath,
@@ -65,7 +76,10 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
 
     private val rtspServer: RtspNodeServer = RtspNodeServer(
         onClientCountChanged = { count ->
-            _telemetry.value = _telemetry.value.copy(activeClients = count)
+            val cur = _telemetry.value
+            if (cur.activeClients != count) {
+                _telemetry.value = cur.copy(activeClients = count)
+            }
         },
         onKeyFrameRequested = {
             streamer.requestKeyFrame()
@@ -76,14 +90,19 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
         context = app,
         rtspServer = rtspServer,
         onStateChanged = { update ->
-            _telemetry.value = _telemetry.value.copy(
-                isStreaming = update.isStreaming && rtspServer.isRunning,
-                isStarting = false,
+            val cur = _telemetry.value
+            val isNowStreaming = update.isStreaming && rtspServer.isRunning
+            _telemetry.value = cur.copy(
+                isStreaming = isNowStreaming,
+                isStarting = if (isNowStreaming || update.error != null) false else cur.isStarting,
                 lensFacing = update.lensFacing,
                 torchEnabled = update.torchEnabled,
                 zoomRatio = update.zoomRatio,
                 width = update.width,
                 height = update.height,
+                previewWidth = update.previewWidth,
+                previewHeight = update.previewHeight,
+                sensorOrientation = update.sensorOrientation,
                 fps = update.fps,
                 bitrateKbps = update.bitrateKbps,
                 encodedFramesCount = update.framesEncoded,
@@ -102,7 +121,9 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
     private var lastAppliedThermalLevel: ThermalGuardLevel = ThermalGuardLevel.NORMAL
 
     init {
-        refreshDeviceHealthOnce()
+        scope.launch {
+            refreshDeviceHealthOnce()
+        }
     }
 
     fun hasCameraPermission(): Boolean =
@@ -133,21 +154,25 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
             requiresAuth = next.requireAuth
         )
 
-        if (next.role == DeviceNodeRole.MASTER_NVR && _telemetry.value.isStreaming) {
+        if (next.role == DeviceNodeRole.MASTER_NVR && (_telemetry.value.isStreaming || _telemetry.value.isStarting)) {
             stopNodePublishing()
         } else if (_telemetry.value.isStreaming) {
             if (prev.rtspPort != next.rtspPort || prev.controlPort != next.controlPort) {
-                stopNodePublishing()
-                startNodePublishing()
+                nodeOpExecutor.execute {
+                    stopNodePublishingBlocking()
+                    startNodePublishingBlocking()
+                }
             } else if (prev.lensFacing != next.lensFacing || prev.resolutionPreset != next.resolutionPreset) {
                 val decision = evaluateCurrentThermal(next)
-                streamer.reconfigureStream(
-                    lensFacing = next.lensFacing,
-                    width = decision.targetWidth,
-                    height = decision.targetHeight,
-                    fps = decision.targetFps,
-                    bitrateKbps = decision.targetBitrateKbps
-                )
+                nodeOpExecutor.execute {
+                    streamer.reconfigureStream(
+                        lensFacing = next.lensFacing,
+                        width = decision.targetWidth,
+                        height = decision.targetHeight,
+                        fps = decision.targetFps,
+                        bitrateKbps = decision.targetBitrateKbps
+                    )
+                }
             }
         }
     }
@@ -156,7 +181,48 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
         streamer.setPreviewSurface(surface)
     }
 
+    /**
+     * Non-blocking async start safe to call directly from UI click handlers or ForegroundService.
+     */
+    fun startNodePublishingAsync(onResult: ((Result<Unit>) -> Unit)? = null) {
+        if (!hasCameraPermission()) {
+            val msg = "Camera permission required to broadcast RTSP stream"
+            _telemetry.value = _telemetry.value.copy(lastError = msg, isStarting = false, isStreaming = false)
+            onResult?.invoke(Result.failure(SecurityException(msg)))
+            return
+        }
+        if (_telemetry.value.isStreaming) {
+            onResult?.invoke(Result.success(Unit))
+            return
+        }
+        if (!startInFlight.compareAndSet(false, true)) {
+            return
+        }
+        _telemetry.value = _telemetry.value.copy(isStarting = true, lastError = null)
+        nodeOpExecutor.execute {
+            try {
+                val res = startNodePublishingBlocking()
+                onResult?.invoke(res)
+            } finally {
+                startInFlight.set(false)
+            }
+        }
+    }
+
+    /**
+     * Legacy compatibility entry point — dispatches asynchronously so callers never freeze the UI thread.
+     */
     fun startNodePublishing(): Result<Unit> {
+        if (!hasCameraPermission()) {
+            val msg = "Camera permission required to broadcast RTSP stream"
+            _telemetry.value = _telemetry.value.copy(lastError = msg, isStarting = false, isStreaming = false)
+            return Result.failure(SecurityException(msg))
+        }
+        startNodePublishingAsync()
+        return Result.success(Unit)
+    }
+
+    private fun startNodePublishingBlocking(): Result<Unit> {
         if (!hasCameraPermission()) {
             val msg = "Camera permission required to broadcast RTSP stream"
             _telemetry.value = _telemetry.value.copy(lastError = msg, isStarting = false, isStreaming = false)
@@ -202,16 +268,17 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
             return streamRes
         }
 
+        val boundRtspPort = rtspRes.getOrDefault(cfg.rtspPort)
         startedAtMs = System.currentTimeMillis()
         udpBeacon.start()
-        registerMdnsService(cfg.nodeName, rtspRes.getOrDefault(cfg.rtspPort))
+        registerMdnsService(cfg.nodeName, boundRtspPort)
         startHealthLoop()
         CameraNodePreferences.setWasStreaming(app, true)
-        CameraNodeService.start(app)
 
+        // Update telemetry BEFORE starting foreground service so service sees isStreaming=true and never double-starts
         _telemetry.value = _telemetry.value.copy(
             ipAddress = resolveBestLanIp(),
-            rtspPort = rtspRes.getOrDefault(cfg.rtspPort),
+            rtspPort = boundRtspPort,
             controlPort = actualCtrlPort,
             isStreaming = true,
             isStarting = false,
@@ -219,10 +286,28 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
             lowBatteryWarning = decision.lowBatteryWarning,
             lastError = null
         )
+        CameraNodeService.start(app, skipAutoStart = true)
         return Result.success(Unit)
     }
 
     fun stopNodePublishing() {
+        // Optimistically update UI state immediately so Stop feels instant and never freezes
+        _telemetry.value = _telemetry.value.copy(
+            isStreaming = false,
+            isStarting = false,
+            activeClients = 0,
+            torchEnabled = false,
+            sirenActive = false,
+            uptimeSeconds = 0L
+        )
+        CameraNodePreferences.setWasStreaming(app, false)
+        CameraNodeService.stop(app)
+        nodeOpExecutor.execute {
+            stopNodePublishingBlocking()
+        }
+    }
+
+    private fun stopNodePublishingBlocking() {
         healthJob?.cancel()
         healthJob = null
         sirenController.stop()
@@ -231,8 +316,6 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
         streamer.stop()
         rtspServer.stop()
         controlServer.stop()
-        CameraNodePreferences.setWasStreaming(app, false)
-        CameraNodeService.stop(app)
         _telemetry.value = _telemetry.value.copy(
             isStreaming = false,
             isStarting = false,
@@ -287,13 +370,15 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
                 val decision = evaluateCurrentThermal(cfg)
                 if (decision.level != lastAppliedThermalLevel && streamer.isStreaming) {
                     lastAppliedThermalLevel = decision.level
-                    streamer.reconfigureStream(
-                        lensFacing = cfg.lensFacing,
-                        width = decision.targetWidth,
-                        height = decision.targetHeight,
-                        fps = decision.targetFps,
-                        bitrateKbps = decision.targetBitrateKbps
-                    )
+                    nodeOpExecutor.execute {
+                        streamer.reconfigureStream(
+                            lensFacing = cfg.lensFacing,
+                            width = decision.targetWidth,
+                            height = decision.targetHeight,
+                            fps = decision.targetFps,
+                            bitrateKbps = decision.targetBitrateKbps
+                        )
+                    }
                 }
                 delay(5_000L)
             }
@@ -337,14 +422,15 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
             basePreset = cfg.resolutionPreset,
             thermalGuardEnabled = cfg.thermalGuardEnabled
         )
-        val uptimeSec = if (_telemetry.value.isStreaming && startedAtMs > 0L) {
+        val cur = _telemetry.value
+        val uptimeSec = if (cur.isStreaming && startedAtMs > 0L) {
             ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
         } else {
             0L
         }
-
-        _telemetry.value = _telemetry.value.copy(
-            ipAddress = resolveBestLanIp(),
+        val lanIp = resolveBestLanIp()
+        val next = cur.copy(
+            ipAddress = lanIp,
             batteryPercent = pct,
             isCharging = isCharging,
             batteryTempC = tempC,
@@ -353,6 +439,9 @@ class CameraNodeRuntime private constructor(private val app: Application) : Came
             lowBatteryWarning = decision.lowBatteryWarning,
             uptimeSeconds = uptimeSec
         )
+        if (next != cur) {
+            _telemetry.value = next
+        }
     }
 
     private fun registerMdnsService(serviceName: String, port: Int) {

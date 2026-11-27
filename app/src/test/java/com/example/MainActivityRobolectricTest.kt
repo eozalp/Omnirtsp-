@@ -184,14 +184,14 @@ class MainActivityRobolectricTest {
         // Switch to Hybrid (Master + Camera) and verify 1-tap self-add CTA renders
         composeTestRule.onNodeWithTag("node_role_hybrid").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("camera_node_list").performScrollToKey("pairing_section")
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("node_add_self_to_grid_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("node_add_self_to_grid_btn").performScrollTo().assertIsDisplayed()
 
         // Scroll back to broadcast hero and activate OLED Blackout overlay from quick action chip
-        composeTestRule.onNodeWithTag("camera_node_list").performScrollToKey("broadcast_hero")
+        composeTestRule.onNodeWithTag("node_broadcast_card").performScrollTo()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("node_blackout_btn").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("node_quick_controls_row").performScrollToKey("blackout")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("node_blackout_btn").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("node_oled_blackout_overlay").assertIsDisplayed()
     }

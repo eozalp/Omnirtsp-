@@ -14,12 +14,14 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.i18n.AppLocaleManager
+import java.util.Locale
 
 /**
  * Foreground Service keeping the Android Camera Node RTSP server, hardware encoder,
@@ -37,25 +39,31 @@ class CameraNodeService : Service() {
     override fun onCreate() {
         super.onCreate()
         acquireLocks()
-        startForegroundNotification()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             CameraNodeRuntime.getIfInitialized()?.stopNodePublishing()
             releaseLocks()
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
             stopSelf()
             return START_NOT_STICKY
         }
 
         acquireLocks()
-        startForegroundNotification()
+        val fgStarted = startForegroundNotificationSafely()
+        if (!fgStarted) {
+            // Android 14+ restricted foreground service start from background; stop gracefully without crashing
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
-        // If started from BootReceiver or restarted by OS, ensure RTSP publisher is up
+        // Only auto-start when launched by BootReceiver or OS restart (never double-start during interactive start)
+        val skipAutoStart = intent?.getBooleanExtra(EXTRA_SKIP_AUTO_START, false) == true
         val runtime = CameraNodeRuntime.getInstance(applicationContext)
-        if (!runtime.telemetry.value.isStreaming && runtime.hasCameraPermission()) {
-            runtime.startNodePublishing()
+        val snap = runtime.telemetry.value
+        if (!skipAutoStart && !snap.isStreaming && !snap.isStarting && runtime.hasCameraPermission()) {
+            runtime.startNodePublishingAsync()
         }
         return START_STICKY
     }
@@ -101,7 +109,7 @@ class CameraNodeService : Service() {
         wifiLock = null
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotificationSafely(): Boolean {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -133,7 +141,7 @@ class CameraNodeService : Service() {
 
         val t = CameraNodeRuntime.getIfInitialized()?.telemetry?.value
         val subtitle = if (t != null) {
-            "${t.rtspUrl} • ${t.batteryPercent}% • ${String.format("%.1f°C", t.batteryTempC)}"
+            "${t.rtspUrl} • ${t.batteryPercent}% • ${String.format(Locale.US, "%.1f°C", t.batteryTempC)}"
         } else {
             AppLocaleManager.getString(this, R.string.node_service_notif_text)
         }
@@ -153,31 +161,52 @@ class CameraNodeService : Service() {
 
         val hasCameraPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
-        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasCameraPerm) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        } else {
-            0
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasCameraPerm) {
+            val primaryOk = runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Camera+MediaPlayback foreground start failed, falling back: ${err.message}")
+            }.isSuccess
+            if (primaryOk) return true
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            return runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "MediaPlayback foreground start failed: ${err.message}")
+            }.isSuccess
         }
+
+        return runCatching {
+            startForeground(NOTIFICATION_ID, notification)
+        }.isSuccess
     }
 
     companion object {
+        private const val TAG = "CameraNodeService"
         private const val CHANNEL_ID = "omniview_camera_node_channel"
         private const val NOTIFICATION_ID = 4409
         const val ACTION_START = "com.example.action.START_CAMERA_NODE"
         const val ACTION_STOP = "com.example.action.STOP_CAMERA_NODE"
+        const val EXTRA_SKIP_AUTO_START = "skip_auto_start"
 
-        fun start(context: Context) {
+        fun start(context: Context, skipAutoStart: Boolean = false) {
             runCatching {
                 val intent = Intent(context, CameraNodeService::class.java).apply {
                     action = ACTION_START
+                    putExtra(EXTRA_SKIP_AUTO_START, skipAutoStart)
                 }
                 ContextCompat.startForegroundService(context, intent)
             }

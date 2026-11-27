@@ -222,12 +222,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         startRemoteNodesHealthPoller()
         if (nodeConfig.value.role == com.example.node.DeviceNodeRole.CAMERA_NODE) {
             _activeScreen.value = "node"
-        }
-        viewModelScope.launch {
-            delay(1_500L)
-            val existing = withContext(Dispatchers.IO) { database.cameraDao().getEnabledCameras() }
-            if (existing.isEmpty()) {
-                cameraDiscoveryEngine.scanLocalNetwork(existing)
+        } else {
+            viewModelScope.launch {
+                delay(1_500L)
+                val existing = withContext(Dispatchers.IO) { database.cameraDao().getEnabledCameras() }
+                if (existing.isEmpty()) {
+                    cameraDiscoveryEngine.scanLocalNetwork(existing)
+                }
             }
         }
     }
@@ -698,6 +699,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { FloatingOverlayStateHolder.closeAll() }
             runCatching { FloatingCameraOverlayService.stop(app) }
             runCatching { SurveillanceKeepAliveService.stop(app) }
+            runCatching { cameraNodeRuntime.stopNodePublishing() }
             runCatching { remoteHubServer.stop() }
             try {
                 withContext(Dispatchers.IO) {
@@ -1273,6 +1275,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraNodeRuntime.updateConfig { it.copy(role = role) }
         when (role) {
             com.example.node.DeviceNodeRole.CAMERA_NODE -> {
+                // Free hardware video decoders & floating overlays so spare phones dedicate codecs to H.264 encoding
+                closeAllFloatingWindows()
+                streamManager.releaseActivePlayers()
                 _activeScreen.value = "node"
             }
             com.example.node.DeviceNodeRole.MASTER_NVR -> {
@@ -1287,12 +1292,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun startLocalCameraNode(): Result<Unit> {
-        val result = cameraNodeRuntime.startNodePublishing()
-        result.onFailure { err ->
-            _localExportStatus.value = err.message
+    fun startLocalCameraNode() {
+        cameraNodeRuntime.startNodePublishingAsync { result ->
+            result.onFailure { err ->
+                _localExportStatus.value = err.message
+            }
         }
-        return result
     }
 
     fun stopLocalCameraNode() {

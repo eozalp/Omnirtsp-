@@ -1275,6 +1275,39 @@ class RtspStreamManager(private val context: Context) {
         lastGrabberFrameCounts.remove(cameraId)
     }
 
+    /**
+     * Releases active ExoPlayer decoders & headless GL grabbers without tearing down the manager
+     * or network recovery callback — used when dedicating the phone to Camera Node H.264 encoding.
+     */
+    fun releaseActivePlayers() {
+        val cleanup = {
+            headlessGrabbers.keys.toList().forEach { releaseHeadlessGrabber(it) }
+            grabberBoundPlayerMap.clear()
+            for ((_, player) in playerMap) {
+                runCatching {
+                    player.clearVideoSurface()
+                    player.stop()
+                    player.release()
+                }
+            }
+            playerMap.clear()
+            playerFlowMap.values.forEach { it.value = null }
+            activeUrlMap.clear()
+            activeCameraMap.clear()
+            hasRenderedFrameMap.clear()
+            stalledSecondsMap.clear()
+            recoveryAttemptsMap.clear()
+            healthySecondsMap.clear()
+            lastRenderedFramesMap.clear()
+            lastPlaybackPosMap.clear()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cleanup()
+        } else {
+            mainHandler.post(cleanup)
+        }
+    }
+
     fun releaseAll() {
         networkCallback?.let { cb ->
             runCatching {

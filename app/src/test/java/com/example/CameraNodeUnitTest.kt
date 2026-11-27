@@ -286,6 +286,47 @@ class CameraNodeUnitTest {
         assertEquals(CameraNodeConfig.DEFAULT_CONTROL_PORT, hint?.defaultOnvifPort)
     }
 
+    @Test
+    fun cameraPreviewTransform_preservesAspectRatio_inPortraitAndLandscape() {
+        // Portrait phone (display 0 deg) showing 1280x720 sensor (90 deg) in a 4:3 view (800x600)
+        // Upright image is 720x1280 (aspect 0.5625). Fit-center scales height to 600 -> width = 337.5 -> scaleX = 337.5/800 = 0.421875, scaleY = 1.0
+        val portraitFit = com.example.node.CameraPreviewTransform.computePreviewTransform(
+            viewWidth = 800,
+            viewHeight = 600,
+            bufferWidth = 1280,
+            bufferHeight = 720,
+            displayRotationDegrees = 0,
+            sensorOrientation = 90,
+            isFrontCamera = false,
+            centerCrop = false
+        )
+        assertEquals(0f, portraitFit.rotationDegrees, 0.01f)
+        assertEquals(0.421875f, portraitFit.scaleX, 0.005f)
+        assertEquals(1.0f, portraitFit.scaleY, 0.005f)
+        // Final displayed aspect ratio = (800 * scaleX) / (600 * scaleY) must equal 720 / 1280 = 0.5625
+        val portraitDisplayedAspect = (800f * portraitFit.scaleX) / (600f * portraitFit.scaleY)
+        assertEquals(720f / 1280f, portraitDisplayedAspect, 0.005f)
+
+        // Landscape phone (display 90 deg) showing 1280x720 sensor (90 deg) in a 16:9 view (1280x720)
+        // postScale runs before postRotate(270), so final width = vh * scaleY, final height = vw * scaleX
+        val landscapeFit = com.example.node.CameraPreviewTransform.computePreviewTransform(
+            viewWidth = 1280,
+            viewHeight = 720,
+            bufferWidth = 1280,
+            bufferHeight = 720,
+            displayRotationDegrees = 90,
+            sensorOrientation = 90,
+            isFrontCamera = false,
+            centerCrop = false
+        )
+        assertEquals(270f, landscapeFit.rotationDegrees, 0.01f)
+        val landscapeFinalW = 720f * landscapeFit.scaleY
+        val landscapeFinalH = 1280f * landscapeFit.scaleX
+        assertEquals(1280f, landscapeFinalW, 1.0f)
+        assertEquals(720f, landscapeFinalH, 1.0f)
+        assertEquals(16f / 9f, landscapeFinalW / landscapeFinalH, 0.005f)
+    }
+
     private fun readRtspHeaderBlock(inp: BufferedInputStream): String {
         val sb = StringBuilder()
         var prev3 = 0
