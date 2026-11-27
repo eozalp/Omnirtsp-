@@ -5,8 +5,10 @@ import android.graphics.Bitmap
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -358,114 +360,167 @@ class CameraStreamRecorder(
         return recorder
     }
 
+    private fun findAvcEncoderCandidates(mimeType: String): List<String?> {
+        val hardware = mutableListOf<String>()
+        val software = mutableListOf<String>()
+        runCatching {
+            val codecInfos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            for (info in codecInfos) {
+                if (!info.isEncoder) continue
+                val supportsMime = info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
+                if (!supportsMime) continue
+                val isSw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    info.isSoftwareOnly || isSoftwareCodecName(info.name)
+                } else {
+                    isSoftwareCodecName(info.name)
+                }
+                if (isSw) {
+                    software.add(info.name)
+                } else {
+                    hardware.add(info.name)
+                }
+            }
+        }
+        val ordered = LinkedHashSet<String?>()
+        // Try hardware encoders first, then software H.264 encoders (prevents 2nd-camera failure when HW codec slots are exhausted)
+        ordered.addAll(hardware)
+        ordered.addAll(software)
+        if (ordered.isEmpty()) {
+            ordered.add(null) // fallback to MediaCodec.createEncoderByType
+        }
+        return ordered.toList()
+    }
+
     private fun initializeEncoderOnThread(recorder: ActiveRecorder) {
         val width = recorder.width
         val height = recorder.height
         val frameRate = 10
-        val bitRate = 1_500_000
+        val bitRate = computeAdaptiveBitrateBps(width, height, frameRate)
+        val mimeType = MediaFormat.MIMETYPE_VIDEO_AVC
 
-        var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
-        var inputSurface: Surface? = null
-        var glSurface: EncoderGlInputSurface? = null
-
         try {
             recorder.outputFile.parentFile?.mkdirs()
             if (recorder.outputFile.exists()) {
                 recorder.outputFile.delete()
             }
-
             muxer = MediaMuxer(recorder.outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val mimeType = MediaFormat.MIMETYPE_VIDEO_AVC
-            codec = MediaCodec.createEncoderByType(mimeType)
+        } catch (t: Throwable) {
+            Log.e("CameraStreamRecorder", "MediaMuxer init failed for ${recorder.camera.id}: ${t.message}")
+            recorder.initFailed = true
+            runCatching { muxer?.release() }
+            recorder.muxer = null
+            return
+        }
 
-            val caps = runCatching {
-                codec.codecInfo.getCapabilitiesForType(mimeType)
-            }.getOrNull()
-            val supportedFormats = caps?.colorFormats?.toSet() ?: emptySet()
-            var surfaceConfigured = false
+        val candidates = findAvcEncoderCandidates(mimeType)
+        for (codecName in candidates) {
+            var codec: MediaCodec? = null
+            var inputSurface: Surface? = null
+            var glSurface: EncoderGlInputSurface? = null
+            try {
+                codec = if (codecName != null) {
+                    MediaCodec.createByCodecName(codecName)
+                } else {
+                    MediaCodec.createEncoderByType(mimeType)
+                }
 
-            if (supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)) {
-                try {
-                    val surfaceFormat = MediaFormat.createVideoFormat(mimeType, width, height).apply {
-                        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                val caps = runCatching {
+                    codec.codecInfo.getCapabilitiesForType(mimeType)
+                }.getOrNull()
+                val supportedFormats = caps?.colorFormats?.toSet() ?: emptySet()
+                var configured = false
+
+                if (supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)) {
+                    try {
+                        val surfaceFormat = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+                            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+                            setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+                            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                        }
+                        codec.configure(surfaceFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        inputSurface = codec.createInputSurface()
+                        codec.start()
+                        glSurface = EncoderGlInputSurface(inputSurface, width, height)
+                        recorder.colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                        recorder.useInputImage = false
+                        configured = true
+                    } catch (e: Throwable) {
+                        Log.w("CameraStreamRecorder", "Surface init failed on ${codecName ?: "default"}, trying YUV: ${e.message}")
+                        runCatching { glSurface?.release() }
+                        glSurface = null
+                        runCatching { inputSurface?.release() }
+                        inputSurface = null
+                        runCatching { codec.release() }
+                        codec = runCatching {
+                            if (codecName != null) MediaCodec.createByCodecName(codecName)
+                            else MediaCodec.createEncoderByType(mimeType)
+                        }.getOrNull()
+                    }
+                }
+
+                if (!configured && codec != null) {
+                    var useImg = false
+                    val yuvFormat = when {
+                        supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) -> {
+                            useImg = true
+                            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                        }
+                        supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) -> {
+                            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                        }
+                        supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) -> {
+                            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+                        }
+                        else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                    }
+
+                    val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT, yuvFormat)
                         setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
-                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                     }
-                    codec.configure(surfaceFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    inputSurface = codec.createInputSurface()
+
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     codec.start()
-                    glSurface = EncoderGlInputSurface(inputSurface, width, height)
-                    recorder.colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                    surfaceConfigured = true
-                } catch (e: Throwable) {
-                    Log.w("CameraStreamRecorder", "GL Surface encoder init failed, falling back to YUV: ${e.message}")
-                    runCatching { glSurface?.release() }
-                    glSurface = null
-                    runCatching { inputSurface?.release() }
-                    inputSurface = null
-                    runCatching { codec?.reset() }
-                    if (codec != null) {
-                        runCatching { codec.release() }
-                        codec = runCatching { MediaCodec.createEncoderByType(mimeType) }.getOrNull()
-                    }
+
+                    val inputFmt = runCatching { codec.inputFormat }.getOrNull()
+                    recorder.inputStride = runCatching {
+                        inputFmt?.getInteger(MediaFormat.KEY_STRIDE)
+                    }.getOrNull()?.takeIf { it >= width } ?: width
+                    recorder.inputSliceHeight = runCatching {
+                        inputFmt?.getInteger(MediaFormat.KEY_SLICE_HEIGHT)
+                    }.getOrNull()?.takeIf { it >= height } ?: height
+                    recorder.colorFormat = yuvFormat
+                    recorder.useInputImage = useImg
+                    configured = true
                 }
+
+                if (configured && codec != null) {
+                    recorder.codec = codec
+                    recorder.muxer = muxer
+                    recorder.inputSurface = inputSurface
+                    recorder.glInputSurface = glSurface
+                    recorder.initFailed = false
+                    return
+                }
+            } catch (t: Throwable) {
+                Log.w("CameraStreamRecorder", "Encoder candidate ${codecName ?: "default"} failed for ${recorder.camera.id}: ${t.message}")
+                runCatching { glSurface?.release() }
+                runCatching { inputSurface?.release() }
+                runCatching { codec?.release() }
             }
-
-            if (!surfaceConfigured && codec != null) {
-                var useImg = false
-                val yuvFormat = when {
-                    supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) -> {
-                        useImg = true
-                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-                    }
-                    supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) -> {
-                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
-                    }
-                    supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) -> {
-                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
-                    }
-                    else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
-                }
-
-                val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, yuvFormat)
-                    setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                }
-
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec.start()
-
-                val inputFmt = runCatching { codec.inputFormat }.getOrNull()
-                recorder.inputStride = runCatching {
-                    inputFmt?.getInteger(MediaFormat.KEY_STRIDE)
-                }.getOrNull()?.takeIf { it >= width } ?: width
-                recorder.inputSliceHeight = runCatching {
-                    inputFmt?.getInteger(MediaFormat.KEY_SLICE_HEIGHT)
-                }.getOrNull()?.takeIf { it >= height } ?: height
-                recorder.colorFormat = yuvFormat
-                recorder.useInputImage = useImg
-            }
-
-            recorder.codec = codec
-            recorder.muxer = muxer
-            recorder.inputSurface = inputSurface
-            recorder.glInputSurface = glSurface
-        } catch (t: Throwable) {
-            Log.e("CameraStreamRecorder", "Encoder init completely failed for ${recorder.camera.id}: ${t.message}")
-            recorder.initFailed = true
-            runCatching { glSurface?.release() }
-            runCatching { inputSurface?.release() }
-            runCatching { codec?.release() }
-            runCatching { muxer?.release() }
-            recorder.codec = null
-            recorder.muxer = null
-            recorder.inputSurface = null
-            recorder.glInputSurface = null
         }
+
+        Log.e("CameraStreamRecorder", "All H.264 encoder candidates failed for ${recorder.camera.id}")
+        recorder.initFailed = true
+        runCatching { muxer?.release() }
+        recorder.codec = null
+        recorder.muxer = null
+        recorder.inputSurface = null
+        recorder.glInputSurface = null
     }
 
     /**
@@ -952,6 +1007,27 @@ class CameraStreamRecorder(
                 activeRecorderCount == 2 -> 175L
                 else -> 210L
             }
+        }
+
+        /**
+         * Eco-tuned H.264 bitrate for surveillance footage on repurposed spare Android storage.
+         * Targets ~850 kbps for 640x368 @ 10fps (~45% smaller clips than fixed 1.5 Mbps).
+         */
+        fun computeAdaptiveBitrateBps(width: Int, height: Int, fps: Int = 10): Int {
+            val safeW = width.coerceAtLeast(160)
+            val safeH = height.coerceAtLeast(120)
+            val safeFps = fps.coerceIn(5, 30)
+            val pixelsPerSec = safeW.toLong() * safeH.toLong() * safeFps.toLong()
+            val estimated = (pixelsPerSec * 36L / 100L).toInt()
+            return estimated.coerceIn(450_000, 1_400_000)
+        }
+
+        fun isSoftwareCodecName(name: String): Boolean {
+            val lower = name.lowercase()
+            return lower.startsWith("omx.google.") ||
+                lower.startsWith("c2.android.") ||
+                lower.contains(".sw.") ||
+                lower.contains("ffmpeg")
         }
 
         private const val VS_SOURCE = """

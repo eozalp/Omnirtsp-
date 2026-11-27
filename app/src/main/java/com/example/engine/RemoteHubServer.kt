@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -184,7 +185,12 @@ data class HubSystemHealth(
     val deviceName: String = "OmniView Hub",
     val batteryPercent: Int = 100,
     val isPluggedIn: Boolean = false,
-    val freeStorageMb: Long = 0L
+    val freeStorageMb: Long = 0L,
+    val batteryTempC: Float = 0f,
+    val totalStorageMb: Long = 0L,
+    val ramUsedPercent: Int = 0,
+    val uptimeSeconds: Long = 0L,
+    val thermalStatus: String = "NORMAL"
 )
 
 interface RemoteHubBackend {
@@ -194,6 +200,7 @@ interface RemoteHubBackend {
     fun getClipFile(clipId: String): File?
     fun getAlerts(limit: Int = 50): List<HubAlertSnapshot>
     fun captureCameraJpeg(cameraId: String): ByteArray?
+    fun captureCameraJpeg(cameraId: String, maxSide: Int): ByteArray? = captureCameraJpeg(cameraId)
     fun performPtz(
         cameraId: String,
         action: String,
@@ -222,6 +229,9 @@ class RemoteHubServer(
     private var serverSocket: ServerSocket? = null
 
     private val activeClientCount = AtomicInteger(0)
+    private val activeMjpegCount = AtomicInteger(0)
+    @Volatile
+    private var startedAtMs: Long = System.currentTimeMillis()
     private val sessions = ConcurrentHashMap<String, Long>()
     private val mediaTokens = ConcurrentHashMap<String, MediaTokenEntry>()
     private val sessionToMediaToken = ConcurrentHashMap<String, String>()
@@ -401,6 +411,7 @@ class RemoteHubServer(
                 bind(java.net.InetSocketAddress(InetAddress.getByName("0.0.0.0"), requestedPort), 32)
             }
             serverSocket = socket
+            startedAtMs = System.currentTimeMillis()
             val boundPort = socket.localPort
             val health = safeHealth()
             _state.value = _state.value.copy(
@@ -551,7 +562,18 @@ class RemoteHubServer(
                     usernameHint = _state.value.username,
                     mediaToken = mediaToken
                 )
-                sendTextResponse(output, 200, "OK", html, "text/html; charset=utf-8")
+                sendTextResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    body = html,
+                    contentType = "text/html; charset=utf-8",
+                    extraHeaders = listOf(
+                        "X-Frame-Options: DENY",
+                        "Referrer-Policy: no-referrer",
+                        "Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+                    )
+                )
                 return
             }
 
@@ -761,10 +783,13 @@ class RemoteHubServer(
                     freeStorageMb = health.freeStorageMb
                 )
                 val cameras = backend.getCameras()
+                val uptimeSec = health.uptimeSeconds.takeIf { it > 0L }
+                    ?: ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
+                val thermal = health.thermalStatus.ifBlank { computeThermalStatus(health.batteryTempC) }
                 val endpointsJson = endpoints.joinToString(",", "[", "]") { ep ->
                     """{"interface":${jsonStr(ep.interfaceName)},"ip":${jsonStr(ep.ipAddress)},"kind":${jsonStr(ep.kind.name)},"url":${jsonStr(ep.url)}}"""
                 }
-                val json = """{"deviceName":${jsonStr(health.deviceName)},"username":${jsonStr(_state.value.username)},"batteryPercent":${health.batteryPercent},"isPluggedIn":${health.isPluggedIn},"freeStorageMb":${health.freeStorageMb},"port":$activePort,"scope":${jsonStr(_state.value.accessScope.name)},"allowRemoteControl":${_state.value.allowRemoteControl},"activeConnections":${activeClientCount.get()},"activeSessions":${_state.value.activeSessionCount},"cameraCount":${cameras.size},"recordingCount":${cameras.count { it.isRecording }},"endpoints":$endpointsJson}"""
+                val json = """{"deviceName":${jsonStr(health.deviceName)},"username":${jsonStr(_state.value.username)},"batteryPercent":${health.batteryPercent},"batteryTempC":${String.format(Locale.US, "%.1f", health.batteryTempC)},"thermalStatus":${jsonStr(thermal)},"isPluggedIn":${health.isPluggedIn},"freeStorageMb":${health.freeStorageMb},"totalStorageMb":${health.totalStorageMb},"ramUsedPercent":${health.ramUsedPercent},"uptimeSeconds":$uptimeSec,"port":$activePort,"scope":${jsonStr(_state.value.accessScope.name)},"allowRemoteControl":${_state.value.allowRemoteControl},"activeConnections":${activeClientCount.get()},"activeSessions":${_state.value.activeSessionCount},"cameraCount":${cameras.size},"recordingCount":${cameras.count { it.isRecording }},"endpoints":$endpointsJson}"""
                 sendTextResponse(output, 200, "OK", json, "application/json; charset=utf-8")
             }
 
@@ -778,7 +803,8 @@ class RemoteHubServer(
 
             path.startsWith("/api/cameras/") && path.endsWith("/frame.jpg") && method == "GET" -> {
                 val cameraId = path.removePrefix("/api/cameras/").removeSuffix("/frame.jpg").trim('/')
-                val jpeg = backend.captureCameraJpeg(cameraId)
+                val requestedWidth = normalizeRequestedWidth(query["w"], defaultWidth = 960)
+                val jpeg = backend.captureCameraJpeg(cameraId, requestedWidth)
                 if (jpeg == null || jpeg.isEmpty()) {
                     sendTextResponse(output, 404, "Not Found", """{"error":"Camera frame unavailable"}""", "application/json")
                     return
@@ -797,7 +823,9 @@ class RemoteHubServer(
 
             path.startsWith("/api/cameras/") && path.endsWith("/mjpeg") && method == "GET" -> {
                 val cameraId = path.removePrefix("/api/cameras/").removeSuffix("/mjpeg").trim('/')
-                streamMjpegLoop(cameraId, client, output)
+                val requestedWidth = normalizeRequestedWidth(query["w"], defaultWidth = 720)
+                val requestedFps = query["fps"]?.toIntOrNull()?.coerceIn(1, 8) ?: 5
+                streamMjpegLoop(cameraId, requestedWidth, requestedFps, client, output)
             }
 
             path.startsWith("/api/cameras/") && path.endsWith("/ptz") && method == "POST" -> {
@@ -892,29 +920,61 @@ class RemoteHubServer(
         }
     }
 
-    private fun streamMjpegLoop(cameraId: String, client: Socket, output: OutputStream) {
-        client.soTimeout = 30_000
-        val boundary = "omniviewframe"
-        val header = buildString {
-            append("HTTP/1.1 200 OK\r\n")
-            append("Content-Type: multipart/x-mixed-replace; boundary=$boundary\r\n")
-            append("Cache-Control: no-store, no-cache, must-revalidate, pre-check=0, post-check=0, max-age=0\r\n")
-            append("Pragma: no-cache\r\n")
-            append("Connection: close\r\n\r\n")
+    private fun streamMjpegLoop(
+        cameraId: String,
+        maxSide: Int,
+        targetFps: Int,
+        client: Socket,
+        output: OutputStream
+    ) {
+        if (activeMjpegCount.incrementAndGet() > MAX_CONCURRENT_MJPEG_STREAMS) {
+            activeMjpegCount.decrementAndGet()
+            sendTextResponse(
+                output = output,
+                statusCode = 503,
+                statusText = "Service Unavailable",
+                body = """{"error":"Too many active MJPEG streams on hub. Switch to Eco Snapshot mode."}""",
+                contentType = "application/json; charset=utf-8"
+            )
+            return
         }
-        output.write(header.toByteArray(StandardCharsets.US_ASCII))
-        output.flush()
-
-        while (!client.isClosed && _state.value.isRunning) {
-            val jpeg = backend.captureCameraJpeg(cameraId)
-            if (jpeg != null && jpeg.isNotEmpty()) {
-                val partHeader = "--$boundary\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n\r\n"
-                output.write(partHeader.toByteArray(StandardCharsets.US_ASCII))
-                output.write(jpeg)
-                output.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
-                output.flush()
+        try {
+            client.soTimeout = 30_000
+            val boundary = "omniviewframe"
+            val header = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: multipart/x-mixed-replace; boundary=$boundary\r\n")
+                append("Cache-Control: no-store, no-cache, must-revalidate, pre-check=0, post-check=0, max-age=0\r\n")
+                append("Pragma: no-cache\r\n")
+                append("Connection: close\r\n\r\n")
             }
-            Thread.sleep(160L)
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+
+            val frameIntervalMs = (1_000L / targetFps.coerceIn(1, 8)).coerceIn(125L, 1_000L)
+            var lastSentRef: ByteArray? = null
+            var lastSentAtMs = 0L
+
+            while (!client.isClosed && _state.value.isRunning) {
+                val tickStart = System.currentTimeMillis()
+                val jpeg = backend.captureCameraJpeg(cameraId, maxSide)
+                val now = System.currentTimeMillis()
+                // Skip resending the exact same cached ByteArray instance unless 1.5s keepalive elapsed
+                if (jpeg != null && jpeg.isNotEmpty() && (jpeg !== lastSentRef || (now - lastSentAtMs) >= 1_500L)) {
+                    val partHeader = "--$boundary\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n\r\n"
+                    output.write(partHeader.toByteArray(StandardCharsets.US_ASCII))
+                    output.write(jpeg)
+                    output.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
+                    output.flush()
+                    lastSentRef = jpeg
+                    lastSentAtMs = now
+                }
+                val elapsed = System.currentTimeMillis() - tickStart
+                val sleepMs = (frameIntervalMs - elapsed).coerceAtLeast(35L)
+                Thread.sleep(sleepMs)
+            }
+        } finally {
+            activeMjpegCount.decrementAndGet()
         }
     }
 
@@ -1100,6 +1160,7 @@ class RemoteHubServer(
     companion object {
         const val DEFAULT_PORT = 8088
         const val DEFAULT_PBKDF2_ITERATIONS = 100_000
+        const val MAX_CONCURRENT_MJPEG_STREAMS = 6
         private const val SESSION_COOKIE_NAME = "omniview_hub_session"
         private const val SESSION_TTL_MS = 12L * 60L * 60L * 1000L
         private const val PASS_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#\$%"
@@ -1108,6 +1169,23 @@ class RemoteHubServer(
 
         fun normalizePort(port: Int): Int {
             return if (port == 0) 0 else port.coerceIn(1024, 65535)
+        }
+
+        fun normalizeRequestedWidth(raw: String?, defaultWidth: Int = 960): Int {
+            val parsed = raw?.toIntOrNull() ?: return defaultWidth
+            return when {
+                parsed <= 480 -> 480
+                parsed <= 720 -> 720
+                else -> 960
+            }
+        }
+
+        fun computeThermalStatus(tempC: Float): String {
+            return when {
+                tempC >= 45.0f -> "HOT"
+                tempC >= 40.0f -> "WARM"
+                else -> "NORMAL"
+            }
         }
 
         fun generateStrongPassword(length: Int = 14): String {
@@ -1483,549 +1561,16 @@ class RemoteHubServer(
             return out.toByteArray()
         }
 
-        private fun escapeHtml(text: String): String {
-            return text
-                .replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;")
-        }
-
         fun buildWebConsoleHtml(
             isAuthenticated: Boolean,
             usernameHint: String = "admin",
             mediaToken: String = ""
         ): String {
-            return if (!isAuthenticated) {
-                val safeHint = escapeHtml(usernameHint.ifBlank { "admin" })
-                """
-                <!DOCTYPE html>
-                <html lang="en">
-                <head>
-                  <meta charset="utf-8"/>
-                  <meta name="viewport" content="width=device-width,initial-scale=1"/>
-                  <title>OmniView Hub • Sign In</title>
-                  <style>
-                    body{margin:0;background:#0b111a;color:#eef4fa;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}
-                    .card{background:#121b28;border:1px solid rgba(0,229,255,.35);border-radius:16px;padding:28px;max-width:380px;width:100%;box-shadow:0 16px 40px rgba(0,0,0,.5)}
-                    h1{margin:0 0 6px;color:#00e5ff;font-size:20px}
-                    p{margin:0 0 18px;color:#93a4b8;font-size:13px;line-height:1.45}
-                    label{display:block;font-size:11px;font-weight:700;color:#93a4b8;margin-bottom:5px;text-transform:uppercase;letter-spacing:.04em}
-                    .pw-wrap{position:relative}
-                    input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;border:1px solid #28374b;background:#0b111a;color:#fff;font-size:15px;margin-bottom:14px}
-                    .eye{position:absolute;right:10px;top:10px;background:transparent;color:#93a4b8;border:none;font-size:12px;cursor:pointer;padding:4px 8px;width:auto}
-                    button.submit{width:100%;padding:12px;border:none;border-radius:10px;background:#00e5ff;color:#051017;font-weight:800;font-size:15px;cursor:pointer}
-                    .err{color:#ff5252;font-size:13px;margin-top:12px;min-height:18px}
-                  </style>
-                </head>
-                <body>
-                  <form class="card" onsubmit="return doLogin(event)">
-                    <h1>OmniView Camera Hub</h1>
-                    <p>Sign in with your hub username and password to access live camera streams, PTZ controls, and timeline recordings.</p>
-                    <label for="usr">Username</label>
-                    <input id="usr" type="text" value="$safeHint" autocomplete="username" required/>
-                    <label for="pwd">Password</label>
-                    <div class="pw-wrap">
-                      <input id="pwd" type="password" placeholder="Enter hub password" autocomplete="current-password" required autofocus/>
-                      <button type="button" class="eye" onclick="toggleEye()">Show</button>
-                    </div>
-                    <button type="submit" class="submit">Unlock Hub</button>
-                    <div id="err" class="err"></div>
-                  </form>
-                  <script>
-                    function toggleEye(){
-                      const p=document.getElementById('pwd');
-                      p.type=p.type==='password'?'text':'password';
-                    }
-                    async function doLogin(e){
-                      e.preventDefault();
-                      const err=document.getElementById('err');
-                      err.textContent='';
-                      try{
-                        const r=await fetch('/api/login',{
-                          method:'POST',
-                          credentials:'same-origin',
-                          headers:{'Content-Type':'application/json'},
-                          body:JSON.stringify({
-                            username:document.getElementById('usr').value.trim(),
-                            password:document.getElementById('pwd').value
-                          })
-                        });
-                        const data=await r.json().catch(()=>({}));
-                        if(r.ok && data.ok){ location.reload(); }
-                        else{ err.textContent=data.error||'Invalid username or password'; }
-                      }catch(ex){ err.textContent='Network error'; }
-                      return false;
-                    }
-                  </script>
-                </body>
-                </html>
-                """.trimIndent()
-            } else {
-                """
-                <!DOCTYPE html>
-                <html lang="en">
-                <head>
-                  <meta charset="utf-8"/>
-                  <meta name="viewport" content="width=device-width,initial-scale=1"/>
-                  <title>OmniView Hub Dashboard</title>
-                  <style>
-                    :root{--bg:#0b111a;--card:#121b28;--surf:#182334;--cyan:#00e5ff;--green:#00e676;--amber:#ffab00;--red:#ff5252;--txt:#eef4fa;--mut:#8fa2b7}
-                    *{box-sizing:border-box}
-                    body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,sans-serif;padding:14px}
-                    header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:var(--card);border:1px solid #223045;border-radius:14px;padding:12px 16px;margin-bottom:14px}
-                    .brand{font-weight:900;color:var(--cyan);font-size:18px}
-                    .meta{font-size:12px;color:var(--mut)}
-                    .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-                    .pill{background:var(--surf);border:1px solid #2b3b52;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:700}
-                    button,a.btn{background:var(--surf);color:var(--txt);border:1px solid #2b3b52;border-radius:8px;padding:7px 11px;font-size:12px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:4px}
-                    button.primary{background:var(--cyan);color:#051017;border-color:var(--cyan)}
-                    button.danger{background:#3b161b;color:var(--red);border-color:var(--red)}
-                    .layout{display:grid;grid-template-columns:1.8fr 1.1fr;gap:14px}
-                    @media(max-width:960px){.layout{grid-template-columns:1fr}}
-                    .panel{background:var(--card);border:1px solid #223045;border-radius:14px;padding:14px}
-                    h2{margin:0 0 10px;font-size:15px;color:var(--cyan)}
-                    .cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
-                    .cam{background:var(--surf);border-radius:12px;overflow:hidden;border:1px solid #26354a}
-                    .cam img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#05080f;cursor:pointer}
-                    .cam-body{padding:10px}
-                    .cam-top{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px}
-                    .badge{font-size:10px;padding:2px 6px;border-radius:5px;font-weight:800;background:rgba(255,255,255,.08)}
-                    .live{background:rgba(0,230,118,.18);color:var(--green)}
-                    .rec{background:rgba(255,82,82,.25);color:var(--red)}
-                    .ptz-grid{display:grid;grid-template-columns:repeat(3,52px);gap:6px;justify-content:center;margin:10px 0}
-                    .ptz-grid button{height:46px;font-size:15px;justify-content:center}
-                    video{width:100%;border-radius:10px;background:#000;max-height:320px;display:block}
-                    .clips{max-height:280px;overflow:auto;display:flex;flex-direction:column;gap:6px;margin-top:8px}
-                    .clip{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;background:var(--surf);border-radius:9px;cursor:pointer;border:1px solid transparent}
-                    .clip.active{border-color:var(--cyan);background:#1b2c42}
-                    .mut{color:var(--mut);font-size:11px}
-                    .diag{font-size:11px;padding:6px 10px;border-radius:8px;margin-top:6px;background:var(--surf);color:var(--cyan)}
-                    .diag.warn{background:#34250b;color:var(--amber)}
-                    .modal{position:fixed;inset:0;background:rgba(4,7,13,.88);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
-                    .modal.open{display:flex}
-                    .modal-box{background:var(--card);border:1px solid rgba(0,229,255,.45);border-radius:16px;padding:16px;max-width:860px;width:100%;max-height:94vh;overflow:auto}
-                    .modal-box img{width:100%;max-height:62vh;object-fit:contain;background:#000;border-radius:10px;display:block}
-                  </style>
-                </head>
-                <body>
-                  <header>
-                    <div>
-                      <div class="brand">OmniView Remote Hub</div>
-                      <div class="meta" id="hubMeta">Connecting to hub…</div>
-                    </div>
-                    <div class="row">
-                      <span class="pill" id="powerPill">--%</span>
-                      <span class="pill" id="storagePill">-- MB free</span>
-                      <button id="gridModeBtn" onclick="toggleGridStreamMode()">Grid: Adaptive</button>
-                      <button onclick="refreshAll()">Refresh</button>
-                      <button onclick="logout()">Sign Out</button>
-                    </div>
-                  </header>
-
-                  <div class="layout">
-                    <div class="panel">
-                      <div class="cam-top">
-                        <h2 style="margin:0">Live Cameras</h2>
-                        <span class="mut">Tap any camera image for full MJPEG theater</span>
-                      </div>
-                      <div class="cams" id="camsGrid" style="margin-top:10px"></div>
-                    </div>
-
-                    <div style="display:flex;flex-direction:column;gap:14px">
-                      <div class="panel">
-                        <h2>PTZ Control</h2>
-                        <div class="row" style="margin-bottom:8px">
-                          <select id="ptzCam" style="flex:1;padding:7px;border-radius:8px;background:#0b111a;color:#fff;border:1px solid #2b3b52"></select>
-                          <button onclick="ptzCmd('probe')">Query ONVIF</button>
-                        </div>
-                        <div class="ptz-grid">
-                          <div></div><button onmousedown="ptzHold(0,0.6,0)" onmouseup="ptzHoldStop()" ontouchstart="ptzHold(0,0.6,0)" ontouchend="ptzHoldStop()">▲</button><div></div>
-                          <button onmousedown="ptzHold(-0.6,0,0)" onmouseup="ptzHoldStop()" ontouchstart="ptzHold(-0.6,0,0)" ontouchend="ptzHoldStop()">◀</button>
-                          <button class="primary" onclick="ptzCmd('home')">⌂</button>
-                          <button onmousedown="ptzHold(0.6,0,0)" onmouseup="ptzHoldStop()" ontouchstart="ptzHold(0.6,0,0)" ontouchend="ptzHoldStop()">▶</button>
-                          <div></div><button onmousedown="ptzHold(0,-0.6,0)" onmouseup="ptzHoldStop()" ontouchstart="ptzHold(0,-0.6,0)" ontouchend="ptzHoldStop()">▼</button><div></div>
-                        </div>
-                        <div class="row" style="justify-content:center">
-                          <button onmousedown="ptzHold(0,0,-0.5)" onmouseup="ptzHoldStop()" onclick="ptzStep(0,0,-0.5)">Zoom -</button>
-                          <button onmousedown="ptzHold(0,0,0.5)" onmouseup="ptzHoldStop()" onclick="ptzStep(0,0,0.5)">Zoom +</button>
-                          <button class="danger" onclick="ptzCmd('stop')">Stop</button>
-                        </div>
-                        <div class="mut" id="ptzStatus" style="margin-top:8px;text-align:center">Ready</div>
-                      </div>
-
-                      <div class="panel">
-                        <h2>Seamless Storage Playback</h2>
-                        <video id="clipPlayer" controls playsinline preload="metadata"></video>
-                        <div class="row" style="margin-top:8px;justify-content:space-between">
-                          <div class="row">
-                            <button onclick="stepClip(-1)">⏮ Prev</button>
-                            <button onclick="stepClip(1)">Next ⏭</button>
-                            <button id="speedBtn" onclick="cycleSpeed()">1x</button>
-                            <a id="downloadClipLink" class="btn" href="#" download>⬇ MP4</a>
-                          </div>
-                          <select id="clipCamFilter" onchange="renderClips()" style="padding:5px;border-radius:7px;background:#0b111a;color:#fff;border:1px solid #2b3b52"></select>
-                        </div>
-                        <label class="mut" style="display:block;margin-top:6px"><input type="checkbox" id="autoNext" checked/> Seamless auto-advance timeline</label>
-                        <div id="clipDiag" class="diag">Select or press play on a saved clip.</div>
-                        <div class="clips" id="clipsList"></div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div id="theaterModal" class="modal" onclick="if(event.target===this)closeTheater()">
-                    <div class="modal-box">
-                      <div class="cam-top" style="margin-bottom:10px">
-                        <strong id="theaterTitle" style="color:var(--cyan);font-size:16px">Camera Live</strong>
-                        <div class="row">
-                          <button onclick="toggleTheaterStreamMode()" id="theaterModeBtn">Mode: MJPEG</button>
-                          <button class="danger" onclick="closeTheater()">Close ✕</button>
-                        </div>
-                      </div>
-                      <img id="theaterImg" alt="Live camera theater"/>
-                    </div>
-                  </div>
-
-                  <script>
-                    const MEDIA_TOKEN = ${jsonStr(mediaToken)};
-                    function withMt(url) {
-                      if (!MEDIA_TOKEN) return url;
-                      return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'mt=' + encodeURIComponent(MEDIA_TOKEN);
-                    }
-                    function esc(s) {
-                      return String(s == null ? '' : s)
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/"/g, '&quot;')
-                        .replace(/'/g, '&#39;');
-                    }
-
-                    let cameras = [];
-                    let clips = [];
-                    let activeClipId = null;
-                    let holdTimer = null;
-                    let gridUseMjpeg = false;
-                    let playbackSpeed = 1;
-                    let theaterCamId = null;
-                    let theaterUseMjpeg = true;
-                    let camLayoutSignature = '';
-                    const snapshotTimers = {};
-
-                    async function api(url, opts = {}) {
-                      const res = await fetch(url, { credentials: 'same-origin', ...opts });
-                      if (res.status === 401) { location.reload(); throw new Error('Unauthorized'); }
-                      const data = await res.json().catch(() => ({}));
-                      if (!res.ok && data && typeof data === 'object' && data.ok === undefined) {
-                        data.ok = false;
-                      }
-                      return data;
-                    }
-
-                    async function refreshAll() {
-                      const [st, camData, clipData] = await Promise.all([
-                        api('/api/status'),
-                        api('/api/cameras'),
-                        api('/api/clips')
-                      ]);
-                      document.getElementById('hubMeta').textContent =
-                        st.deviceName + ' • ' + (st.username || 'admin') + ' • Port ' + st.port + ' • ' + st.cameraCount + ' cams • ' + st.activeConnections + ' active';
-                      document.getElementById('powerPill').textContent =
-                        st.batteryPercent + '% ' + (st.isPluggedIn ? '⚡ Plugged' : '🔋 Battery');
-                      document.getElementById('storagePill').textContent = st.freeStorageMb + ' MB free';
-                      cameras = camData.cameras || [];
-                      clips = (clipData.clips || []).slice().sort((a,b) => a.timestamp - b.timestamp);
-                      renderCameras();
-                      renderSelectors();
-                      renderClips();
-                      if (!activeClipId && clips.length > 0) {
-                        const playable = clips.filter(c => !c.fileBytes || c.fileBytes > 256);
-                        const initialClip = playable.length ? playable[playable.length - 1] : clips[clips.length - 1];
-                        selectClipById(initialClip.id, false);
-                      }
-                    }
-
-                    function toggleGridStreamMode() {
-                      gridUseMjpeg = !gridUseMjpeg;
-                      document.getElementById('gridModeBtn').textContent = gridUseMjpeg ? 'Grid: MJPEG' : 'Grid: Adaptive';
-                      camLayoutSignature = '';
-                      renderCameras();
-                    }
-
-                    function scheduleSnapshotLoop(camId) {
-                      clearTimeout(snapshotTimers[camId]);
-                      if (gridUseMjpeg || theaterCamId === camId) return;
-                      const img = document.getElementById('cam-img-' + camId);
-                      if (!img) return;
-                      img.src = withMt('/api/cameras/' + encodeURIComponent(camId) + '/frame.jpg?ts=' + Date.now());
-                    }
-
-                    function onGridImgDone(camId) {
-                      clearTimeout(snapshotTimers[camId]);
-                      if (!gridUseMjpeg) {
-                        snapshotTimers[camId] = setTimeout(() => scheduleSnapshotLoop(camId), 550);
-                      }
-                    }
-
-                    function renderCameras() {
-                      const grid = document.getElementById('camsGrid');
-                      const sig = cameras.map(c => c.id).join(',') + '|' + gridUseMjpeg;
-                      if (sig !== camLayoutSignature) {
-                        camLayoutSignature = sig;
-                        Object.keys(snapshotTimers).forEach(k => clearTimeout(snapshotTimers[k]));
-                        grid.innerHTML = cameras.map(c => {
-                          const safeId = esc(c.id);
-                          const safeName = esc(c.name);
-                          const cid = encodeURIComponent(c.id);
-                          const frameUrl = esc(withMt('/api/cameras/' + cid + '/frame.jpg?ts=' + Date.now()));
-                          const mjpegUrl = esc(withMt('/api/cameras/' + cid + '/mjpeg'));
-                          const srcAttr = gridUseMjpeg
-                            ? 'src="' + mjpegUrl + '"'
-                            : 'src="' + frameUrl + '" data-cam-done="' + safeId + '"';
-                          return '<div class="cam" id="cam-card-' + safeId + '">' +
-                            '<img id="cam-img-' + safeId + '" ' + srcAttr + ' data-cam-open="' + safeId + '" alt="' + safeName + '"/>' +
-                            '<div class="cam-body">' +
-                              '<div class="cam-top"><strong>' + safeName + '</strong><span id="cam-badge-' + safeId + '" class="badge"></span></div>' +
-                              '<div class="mut" id="cam-meta-' + safeId + '"></div>' +
-                              '<div class="row" style="margin-top:8px">' +
-                                '<button id="cam-recbtn-' + safeId + '" data-cam-rec="' + safeId + '"></button>' +
-                                '<button data-cam-open="' + safeId + '">Live Stream</button>' +
-                                '<button data-cam-snap="' + safeId + '">Snapshot</button>' +
-                                '<button data-cam-ptz="' + safeId + '">PTZ</button>' +
-                              '</div>' +
-                            '</div></div>';
-                        }).join('');
-
-                        grid.querySelectorAll('img[data-cam-done]').forEach(img => {
-                          const id = img.getAttribute('data-cam-done');
-                          img.onload = () => onGridImgDone(id);
-                          img.onerror = () => onGridImgDone(id);
-                        });
-                        grid.querySelectorAll('[data-cam-open]').forEach(el => {
-                          el.onclick = () => openTheater(el.getAttribute('data-cam-open'));
-                        });
-                        grid.querySelectorAll('[data-cam-rec]').forEach(el => {
-                          el.onclick = () => toggleRecById(el.getAttribute('data-cam-rec'));
-                        });
-                        grid.querySelectorAll('[data-cam-snap]').forEach(el => {
-                          el.onclick = () => snapCam(el.getAttribute('data-cam-snap'));
-                        });
-                        grid.querySelectorAll('[data-cam-ptz]').forEach(el => {
-                          el.onclick = () => { document.getElementById('ptzCam').value = el.getAttribute('data-cam-ptz'); };
-                        });
-                      }
-
-                      // Update status badges & metrics in-place so active video frames stay smooth
-                      cameras.forEach(c => {
-                        const badge = document.getElementById('cam-badge-' + c.id);
-                        const meta = document.getElementById('cam-meta-' + c.id);
-                        const recBtn = document.getElementById('cam-recbtn-' + c.id);
-                        if (badge) {
-                          badge.className = c.isRecording ? 'badge rec' : (c.isLive ? 'badge live' : 'badge');
-                          badge.textContent = c.isRecording ? '● REC' : (c.isLive ? '● LIVE' : 'STANDBY');
-                        }
-                        if (meta) {
-                          meta.textContent = (c.location || '') + ' • ' + c.fps + ' fps • ' + c.bitrateKbps + ' kbps ' + (c.resolution || '');
-                        }
-                        if (recBtn) {
-                          recBtn.className = c.isRecording ? 'danger' : 'primary';
-                          recBtn.textContent = c.isRecording ? 'Stop Rec' : 'Record';
-                        }
-                      });
-                    }
-
-                    function openTheater(camId) {
-                      const cam = cameras.find(c => c.id === camId);
-                      theaterCamId = camId;
-                      theaterUseMjpeg = true;
-                      document.getElementById('theaterTitle').textContent = (cam ? cam.name : camId) + ' • Live Stream';
-                      document.getElementById('theaterModeBtn').textContent = 'Mode: MJPEG';
-                      document.getElementById('ptzCam').value = camId;
-                      document.getElementById('theaterModal').classList.add('open');
-                      updateTheaterSource();
-                    }
-
-                    function updateTheaterSource() {
-                      if (!theaterCamId) return;
-                      const img = document.getElementById('theaterImg');
-                      const cid = encodeURIComponent(theaterCamId);
-                      clearTimeout(snapshotTimers['__theater']);
-                      if (theaterUseMjpeg) {
-                        img.onload = null;
-                        img.onerror = () => {
-                          theaterUseMjpeg = false;
-                          document.getElementById('theaterModeBtn').textContent = 'Mode: Snapshot';
-                          updateTheaterSource();
-                        };
-                        img.src = withMt('/api/cameras/' + cid + '/mjpeg?ts=' + Date.now());
-                      } else {
-                        img.onload = () => {
-                          if (theaterCamId && !theaterUseMjpeg) {
-                            snapshotTimers['__theater'] = setTimeout(updateTheaterSource, 280);
-                          }
-                        };
-                        img.onerror = () => {
-                          if (theaterCamId && !theaterUseMjpeg) {
-                            snapshotTimers['__theater'] = setTimeout(updateTheaterSource, 900);
-                          }
-                        };
-                        img.src = withMt('/api/cameras/' + cid + '/frame.jpg?ts=' + Date.now());
-                      }
-                    }
-
-                    function toggleTheaterStreamMode() {
-                      theaterUseMjpeg = !theaterUseMjpeg;
-                      document.getElementById('theaterModeBtn').textContent = theaterUseMjpeg ? 'Mode: MJPEG' : 'Mode: Snapshot';
-                      updateTheaterSource();
-                    }
-
-                    function closeTheater() {
-                      const prevId = theaterCamId;
-                      theaterCamId = null;
-                      clearTimeout(snapshotTimers['__theater']);
-                      document.getElementById('theaterImg').src = '';
-                      document.getElementById('theaterModal').classList.remove('open');
-                      if (prevId && !gridUseMjpeg) scheduleSnapshotLoop(prevId);
-                    }
-
-                    function renderSelectors() {
-                      const ptzSel = document.getElementById('ptzCam');
-                      const prevPtz = ptzSel.value;
-                      ptzSel.innerHTML = cameras.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('');
-                      if (prevPtz) ptzSel.value = prevPtz;
-
-                      const clipSel = document.getElementById('clipCamFilter');
-                      const prevClip = clipSel.value;
-                      clipSel.innerHTML = '<option value="">All Cameras</option>' +
-                        cameras.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('');
-                      clipSel.value = prevClip;
-                    }
-
-                    function renderClips() {
-                      const filter = document.getElementById('clipCamFilter').value;
-                      const filtered = filter ? clips.filter(c => c.cameraId === filter) : clips;
-                      const box = document.getElementById('clipsList');
-                      if (!filtered.length) { box.innerHTML = '<div class="mut">No clips saved yet.</div>'; return; }
-                      const list = filtered.slice().reverse();
-                      box.innerHTML = list.map(c => {
-                        const dt = new Date(c.timestamp).toLocaleString();
-                        const sz = c.fileBytes ? (c.fileBytes < 1024 ? (c.fileBytes + ' B') : (c.fileSizeMb.toFixed(2) + ' MB')) : (c.fileSizeMb.toFixed(1) + ' MB');
-                        const isStub = c.fileBytes && c.fileBytes <= 256;
-                        return '<div class="clip ' + (c.id === activeClipId ? 'active' : '') + '" data-clip-id="' + esc(c.id) + '">' +
-                          '<div><strong>' + esc(c.cameraName) + '</strong><div class="mut">' + esc(dt) + ' • ' + c.durationSeconds + 's • ' + esc(sz) + (isStub ? ' (empty)' : '') + '</div></div>' +
-                          '<span class="badge ' + (isStub ? '' : 'live') + '">' + (isStub ? '⚠' : '▶') + '</span></div>';
-                      }).join('');
-                      box.querySelectorAll('[data-clip-id]').forEach(el => {
-                        el.onclick = () => selectClipById(el.getAttribute('data-clip-id'), true);
-                      });
-                    }
-
-                    function selectClipById(id, autoPlay) {
-                      const clip = clips.find(c => c.id === id);
-                      if (!clip) return;
-                      activeClipId = clip.id;
-                      const v = document.getElementById('clipPlayer');
-                      const dl = document.getElementById('downloadClipLink');
-                      const diag = document.getElementById('clipDiag');
-                      dl.href = withMt(clip.streamUrl + '?download=1');
-                      diag.className = 'diag';
-                      if (clip.fileBytes && clip.fileBytes <= 256) {
-                        diag.className = 'diag warn';
-                        diag.textContent = 'Clip has only ' + clip.fileBytes + ' bytes (empty or incomplete file). Record a fresh clip to stream video frames.';
-                      } else {
-                        diag.textContent = 'Loaded: ' + clip.cameraName + ' • ' + new Date(clip.timestamp).toLocaleTimeString();
-                      }
-                      v.src = withMt(clip.streamUrl);
-                      v.load();
-                      v.playbackRate = playbackSpeed;
-                      if (autoPlay) {
-                        v.play().catch(err => {
-                          diag.className = 'diag warn';
-                          diag.textContent = 'Tap video play or download MP4 (' + (err.message || 'autoplay blocked') + ')';
-                        });
-                      }
-                      renderClips();
-                    }
-
-                    function stepClip(delta) {
-                      const filter = document.getElementById('clipCamFilter').value;
-                      const allFiltered = filter ? clips.filter(c => c.cameraId === filter) : clips;
-                      const playable = allFiltered.filter(c => !c.fileBytes || c.fileBytes > 256);
-                      const timeline = playable.length ? playable : allFiltered;
-                      if (!timeline.length) return;
-                      const idx = timeline.findIndex(c => c.id === activeClipId);
-                      const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(timeline.length - 1, idx + delta));
-                      selectClipById(timeline[nextIdx].id, true);
-                    }
-
-                    function cycleSpeed() {
-                      const speeds = [0.5, 1, 2, 4];
-                      const next = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.length];
-                      playbackSpeed = next;
-                      document.getElementById('speedBtn').textContent = next + 'x';
-                      document.getElementById('clipPlayer').playbackRate = next;
-                    }
-
-                    const clipPlayerEl = document.getElementById('clipPlayer');
-                    clipPlayerEl.addEventListener('error', () => {
-                      const diag = document.getElementById('clipDiag');
-                      diag.className = 'diag warn';
-                      const code = clipPlayerEl.error ? clipPlayerEl.error.code : 0;
-                      diag.textContent = 'Browser could not decode this clip (code ' + code + '). Use ⬇ MP4 download or record a new clip.';
-                    });
-                    clipPlayerEl.addEventListener('ended', () => {
-                      if (!document.getElementById('autoNext').checked) return;
-                      stepClip(1);
-                    });
-
-                    async function ptzCmd(action, pan = 0, tilt = 0, zoom = 0) {
-                      const camId = document.getElementById('ptzCam').value;
-                      if (!camId) return;
-                      const stEl = document.getElementById('ptzStatus');
-                      stEl.className = 'diag';
-                      stEl.textContent = action === 'probe' ? 'Querying ONVIF…' : ('Sending PTZ ' + action + '…');
-                      const res = await api('/api/cameras/' + encodeURIComponent(camId) + '/ptz', {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({action, pan, tilt, zoom})
-                      }).catch(e => ({ok:false, message:e.message}));
-                      stEl.className = res.ok ? 'diag' : 'diag warn';
-                      stEl.textContent = res.message || action;
-                    }
-
-                    function ptzHold(pan, tilt, zoom) {
-                      ptzCmd('move', pan, tilt, zoom);
-                      clearTimeout(holdTimer);
-                      holdTimer = setTimeout(() => ptzCmd('stop'), 2500);
-                    }
-                    function ptzHoldStop() { clearTimeout(holdTimer); ptzCmd('stop'); }
-                    function ptzStep(pan, tilt, zoom) { ptzCmd('move', pan, tilt, zoom); setTimeout(() => ptzCmd('stop'), 400); }
-
-                    async function toggleRecById(id) {
-                      const cam = cameras.find(c => c.id === id);
-                      const isRecording = !!(cam && cam.isRecording);
-                      await api('/api/cameras/' + encodeURIComponent(id) + '/record/' + (isRecording ? 'stop' : 'start'), { method: 'POST' });
-                      setTimeout(refreshAll, 450);
-                    }
-                    async function snapCam(id) {
-                      await api('/api/cameras/' + encodeURIComponent(id) + '/snapshot', { method: 'POST' });
-                      const stEl = document.getElementById('ptzStatus');
-                      stEl.className = 'diag';
-                      stEl.textContent = 'Snapshot triggered';
-                    }
-                    async function logout() {
-                      await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
-                      location.reload();
-                    }
-
-                    refreshAll();
-                    setInterval(refreshAll, 15000);
-                  </script>
-                </body>
-                </html>
-                """.trimIndent()
-            }
+            return RemoteHubDashboardHtml.build(
+                isAuthenticated = isAuthenticated,
+                usernameHint = usernameHint,
+                mediaToken = mediaToken
+            )
         }
     }
 }
@@ -2156,11 +1701,27 @@ class AndroidRemoteHubBackend(
     private val ptzActionDispatcher: (CameraEntity, String, Float, Float, Float, String) -> Pair<Boolean, String>
 ) : RemoteHubBackend {
 
+    private data class CachedJpegFrame(
+        val bytes: ByteArray,
+        val capturedAtMs: Long
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val lastFrameCache = ConcurrentHashMap<String, ByteArray>()
+    private val frameCache = ConcurrentHashMap<String, CachedJpegFrame>()
+    private val captureLocks = ConcurrentHashMap<String, Any>()
+    private val lastMp4FallbackAttemptMs = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var cachedHealth: Pair<Long, HubSystemHealth>? = null
 
     override fun getSystemHealth(): HubSystemHealth {
+        val now = System.currentTimeMillis()
+        val cached = cachedHealth
+        if (cached != null && (now - cached.first) < HEALTH_CACHE_TTL_MS) {
+            return cached.second
+        }
+
         var batteryPct = 100
+        var batteryTempC = 0f
         var plugged = false
         try {
             val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -2170,24 +1731,48 @@ class AndroidRemoteHubBackend(
                 if (level >= 0 && scale > 0) {
                     batteryPct = (level * 100) / scale
                 }
+                val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
+                if (tempTenths > 0) {
+                    batteryTempC = tempTenths / 10f
+                }
                 val pluggedExtra = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
                 plugged = pluggedExtra != 0
             }
         } catch (_: Exception) {}
 
         var freeMb = 0L
+        var totalMb = 0L
         try {
             val stat = StatFs(context.filesDir.absolutePath)
             freeMb = (stat.availableBlocksLong * stat.blockSizeLong) / (1024L * 1024L)
+            totalMb = (stat.blockCountLong * stat.blockSizeLong) / (1024L * 1024L)
+        } catch (_: Exception) {}
+
+        var ramUsedPct = 0
+        try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val mi = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                if (mi.totalMem > 0L) {
+                    ramUsedPct = (((mi.totalMem - mi.availMem) * 100L) / mi.totalMem).toInt().coerceIn(0, 100)
+                }
+            }
         } catch (_: Exception) {}
 
         val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "OmniView Android Hub"
-        return HubSystemHealth(
+        val result = HubSystemHealth(
             deviceName = model,
             batteryPercent = batteryPct.coerceIn(0, 100),
             isPluggedIn = plugged,
-            freeStorageMb = freeMb
+            freeStorageMb = freeMb,
+            batteryTempC = batteryTempC,
+            totalStorageMb = totalMb,
+            ramUsedPercent = ramUsedPct,
+            thermalStatus = RemoteHubServer.computeThermalStatus(batteryTempC)
         )
+        cachedHealth = now to result
+        return result
     }
 
     override fun getCameras(): List<HubCameraSnapshot> {
@@ -2250,39 +1835,68 @@ class AndroidRemoteHubBackend(
         }
     }
 
-    override fun captureCameraJpeg(cameraId: String): ByteArray? {
-        val cam = camerasProvider().firstOrNull { it.id == cameraId } ?: return null
-        val liveBmp = streamManager.captureFrameForBackgroundWorker(
-            camera = cam,
-            maxSide = 960,
-            alignTo = 2,
-            waitHeadlessFirstFrameMs = 350L
-        )
+    override fun captureCameraJpeg(cameraId: String): ByteArray? = captureCameraJpeg(cameraId, maxSide = 960)
 
-        liveBmp?.let { bmp ->
-            val baos = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-            bmp.recycle()
-            val bytes = baos.toByteArray()
-            if (bytes.isNotEmpty()) {
-                lastFrameCache[cameraId] = bytes
-                return bytes
+    override fun captureCameraJpeg(cameraId: String, maxSide: Int): ByteArray? {
+        val bucketWidth = when {
+            maxSide <= 480 -> 480
+            maxSide <= 720 -> 720
+            else -> 960
+        }
+        val cacheKey = "$cameraId:$bucketWidth"
+        val now = System.currentTimeMillis()
+        val cached = frameCache[cacheKey]
+        if (cached != null && (now - cached.capturedAtMs) < FRAME_CACHE_TTL_MS) {
+            return cached.bytes
+        }
+
+        val lock = captureLocks.getOrPut(cacheKey) { Any() }
+        synchronized(lock) {
+            val recheckNow = System.currentTimeMillis()
+            val recheckCached = frameCache[cacheKey]
+            if (recheckCached != null && (recheckNow - recheckCached.capturedAtMs) < FRAME_CACHE_TTL_MS) {
+                return recheckCached.bytes
             }
-        }
 
-        // Secondary fallback: extract frame from newest playable recorded MP4 clip for this camera
-        extractLatestClipFrameJpeg(cameraId)?.let { clipJpeg ->
-            lastFrameCache[cameraId] = clipJpeg
-            return clipJpeg
-        }
+            val cam = camerasProvider().firstOrNull { it.id == cameraId } ?: return null
+            val liveBmp = streamManager.captureFrameForBackgroundWorker(
+                camera = cam,
+                maxSide = bucketWidth,
+                alignTo = 2,
+                waitHeadlessFirstFrameMs = 250L
+            )
 
-        return lastFrameCache[cameraId]
+            liveBmp?.let { bmp ->
+                val quality = if (bucketWidth <= 480) 70 else 78
+                val baos = ByteArrayOutputStream(32 * 1024)
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                bmp.recycle()
+                val bytes = baos.toByteArray()
+                if (bytes.isNotEmpty()) {
+                    frameCache[cacheKey] = CachedJpegFrame(bytes, System.currentTimeMillis())
+                    return bytes
+                }
+            }
+
+            // Throttled secondary fallback: never hammer MediaMetadataRetriever on every 160ms MJPEG tick
+            val lastFallback = lastMp4FallbackAttemptMs[cameraId] ?: 0L
+            if (recheckNow - lastFallback >= MP4_FALLBACK_COOLDOWN_MS) {
+                lastMp4FallbackAttemptMs[cameraId] = recheckNow
+                extractLatestClipFrameJpeg(cameraId)?.let { clipJpeg ->
+                    frameCache[cacheKey] = CachedJpegFrame(clipJpeg, System.currentTimeMillis())
+                    return clipJpeg
+                }
+            }
+
+            return frameCache[cacheKey]?.bytes
+        }
     }
 
     private fun extractLatestClipFrameJpeg(cameraId: String): ByteArray? {
         val candidates = clipsProvider()
             .filter { it.cameraId == cameraId }
             .sortedByDescending { it.timestamp }
+            .take(2)
         for (clip in candidates) {
             val file = File(clip.filePath)
             if (!StorageTimelineEngine.isPlayableClipFile(file)) continue
@@ -2291,8 +1905,8 @@ class AndroidRemoteHubBackend(
                 retriever.setDataSource(file.absolutePath)
                 val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 if (frame != null) {
-                    val baos = ByteArrayOutputStream()
-                    frame.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+                    val baos = ByteArrayOutputStream(32 * 1024)
+                    frame.compress(Bitmap.CompressFormat.JPEG, 72, baos)
                     frame.recycle()
                     val bytes = baos.toByteArray()
                     if (bytes.isNotEmpty()) return bytes
@@ -2303,6 +1917,12 @@ class AndroidRemoteHubBackend(
             }
         }
         return null
+    }
+
+    companion object {
+        private const val HEALTH_CACHE_TTL_MS = 2_500L
+        private const val FRAME_CACHE_TTL_MS = 150L
+        private const val MP4_FALLBACK_COOLDOWN_MS = 12_000L
     }
 
     override fun performPtz(

@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -18,11 +19,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -42,9 +44,11 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ControlCamera
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Fullscreen
@@ -59,13 +63,11 @@ import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,11 +77,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -121,18 +121,34 @@ import com.example.engine.DiscoveredCamera
 import com.example.engine.EndpointKind
 import com.example.i18n.AppLocaleManager
 import com.example.service.SurveillanceKeepAliveService
+import com.example.ui.components.LiveControlCenterSheet
+import com.example.ui.components.OmniEmptyStateCard
+import com.example.ui.components.OmniHeaderPill
+import com.example.ui.components.OmniMenuDividerHeader
+import com.example.ui.components.OmniPulsingDot
+import com.example.ui.components.OmniQuickActionChip
+import com.example.ui.components.OmniScreenBackdrop
+import com.example.ui.components.OmniScreenHeader
 import com.example.ui.components.RtspVideoPlayer
 import com.example.ui.components.VideoRotationDialog
 import com.example.ui.components.computeEffectiveContainerAspectRatio
 import com.example.ui.components.normalizeRotationDegrees
 import com.example.ui.components.parseResolutionAspectRatio
+import com.example.ui.theme.AmberTintBg
+import com.example.ui.theme.CyanTintBg
+import com.example.ui.theme.GreenTintBg
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonRed
+import com.example.ui.theme.RedTintBg
+import com.example.ui.theme.SurveillanceBorder
+import com.example.ui.theme.SurveillanceBorderSubtle
 import com.example.ui.theme.SurveillanceCardBg
 import com.example.ui.theme.SurveillanceDarkBg
 import com.example.ui.theme.SurveillanceSurface
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.CameraViewModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -166,6 +182,7 @@ fun LiveMultiCamScreen(
     var suggestedCameraPrefill by remember { mutableStateOf<DiscoveredCamera?>(null) }
     var showDiscoveryDialog by remember { mutableStateOf(false) }
     var showQuickHubDialog by remember { mutableStateOf(false) }
+    var showControlCenterSheet by remember { mutableStateOf(false) }
     var quickHubCopyNotice by remember { mutableStateOf<String?>(null) }
     var cameraToDelete by remember { mutableStateOf<CameraEntity?>(null) }
     var cameraToRotateId by remember { mutableStateOf<String?>(null) }
@@ -214,324 +231,101 @@ fun LiveMultiCamScreen(
     val recentAlert = alerts.firstOrNull { !it.isRead }
     val floatingIds = remember(floatingWindows) { floatingWindows.map { it.cameraId }.toSet() }
     val isTurkishActive = remember(selectedLanguageTag) { AppLocaleManager.isTurkish(context, selectedLanguageTag) }
+    val unaddedFoundCount = remember(discoveryState.results) { discoveryState.results.count { !it.alreadyAdded } }
+    val activeToolsCount = remember(showTechnicalDetails, isTvMode, isSystemOverlayActive, floatingWindows.size) {
+        (if (showTechnicalDetails) 1 else 0) +
+            (if (isTvMode) 1 else 0) +
+            (if (isSystemOverlayActive) 1 else 0) +
+            (if (floatingWindows.isNotEmpty()) 1 else 0)
+    }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(SurveillanceDarkBg)
-            .testTag("live_multicam_screen")
+    OmniScreenBackdrop(
+        modifier = modifier.testTag("live_multicam_screen"),
+        accentGlow = if (recordingCameras.isNotEmpty()) NeonRed else NeonCyan
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clean Responsive Two-Row Header Bar (prevents crowding on compact phones)
+            // Tier 1: Unified Brand & Status Header with Clean System Utility Pills
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = stringResource(R.string.live_title),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            color = NeonCyan,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val recText = if (recordingCameras.isNotEmpty()) {
-                            stringResource(R.string.live_rec_suffix, recordingCameras.size)
-                        } else {
-                            ""
-                        }
-                        val floatText = if (floatingWindows.isNotEmpty()) {
-                            stringResource(R.string.live_float_suffix, floatingWindows.size)
-                        } else {
-                            ""
-                        }
-                        Text(
-                            text = "${stringResource(R.string.live_cams_count, cameras.size)}$recText$floatText",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.7f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Quick Hub Status, Language & Global Audio Mute Toggles
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (hubState.isRunning) Color(0xFF143426) else SurveillanceSurface,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (hubState.isRunning) NeonGreen.copy(alpha = 0.75f) else NeonCyan.copy(alpha = 0.4f)
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    quickHubCopyNotice = null
-                                    viewModel.refreshHubNetworkEndpoints()
-                                    showQuickHubDialog = true
-                                }
-                                .testTag("quick_hub_status_btn")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (hubState.vpnEndpoints.isNotEmpty()) Icons.Default.VpnLock else Icons.Default.Router,
-                                    contentDescription = stringResource(R.string.hub_quick_dialog_title),
-                                    tint = if (hubState.isRunning) NeonGreen else Color.Gray,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (hubState.isRunning) {
-                                        stringResource(R.string.hub_pill_on)
-                                    } else {
-                                        stringResource(R.string.hub_pill_off)
-                                    },
-                                    color = if (hubState.isRunning) NeonGreen else Color.White.copy(alpha = 0.8f),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = SurveillanceSurface,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    viewModel.setAppLanguage(
-                                        if (isTurkishActive) AppLocaleManager.LANG_ENGLISH else AppLocaleManager.LANG_TURKISH
-                                    )
-                                }
-                                .testTag("quick_language_toggle_btn")
-                        ) {
-                            Text(
-                                text = if (isTurkishActive) {
-                                    stringResource(R.string.language_quick_badge_tr)
-                                } else {
-                                    stringResource(R.string.language_quick_badge_en)
-                                },
-                                color = NeonCyan,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Black,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isGlobalMuted) Color(0xFF442222) else SurveillanceSurface,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (isGlobalMuted) NeonRed.copy(alpha = 0.7f) else NeonCyan.copy(alpha = 0.55f)
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { viewModel.toggleGlobalMute() }
-                                .testTag("global_mute_toggle_btn")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isGlobalMuted) {
-                                        Icons.AutoMirrored.Filled.VolumeOff
-                                    } else {
-                                        Icons.AutoMirrored.Filled.VolumeUp
-                                    },
-                                    contentDescription = stringResource(R.string.fullscreen_audio_toggle),
-                                    tint = if (isGlobalMuted) NeonRed else NeonCyan,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (isGlobalMuted) {
-                                        stringResource(R.string.sound_muted_short)
-                                    } else {
-                                        stringResource(R.string.sound_on_short)
-                                    },
-                                    color = if (isGlobalMuted) Color.White else NeonCyan,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
+                val recText = if (recordingCameras.isNotEmpty()) {
+                    stringResource(R.string.live_rec_suffix, recordingCameras.size)
+                } else {
+                    ""
                 }
+                val floatText = if (floatingWindows.isNotEmpty()) {
+                    stringResource(R.string.live_float_suffix, floatingWindows.size)
+                } else {
+                    ""
+                }
+                val statusSubtitle = "${stringResource(R.string.live_cams_count, cameras.size)}$recText$floatText"
 
-                // Action Controls Toolbar
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                OmniScreenHeader(
+                    title = stringResource(R.string.live_title),
+                    subtitle = statusSubtitle,
+                    leadingIcon = Icons.Default.Videocam,
+                    leadingAccent = if (recordingCameras.isNotEmpty()) NeonRed else NeonCyan,
+                    pulseDotColor = if (recordingCameras.isNotEmpty()) NeonRed else if (cameras.isNotEmpty()) NeonGreen else null
                 ) {
-                    // Auto-Discover Network Cameras
-                    val unaddedFoundCount = discoveryState.results.count { !it.alreadyAdded }
-                    val findCamerasLabel = stringResource(R.string.live_find_network_cameras)
-                    FilledIconButton(
+                    // Hub Status Pill
+                    OmniHeaderPill(
+                        label = if (hubState.isRunning) stringResource(R.string.hub_pill_on) else stringResource(R.string.hub_pill_off),
+                        icon = if (hubState.vpnEndpoints.isNotEmpty()) Icons.Default.VpnLock else Icons.Default.Router,
+                        accent = if (hubState.isRunning) NeonGreen else TextSecondary,
+                        containerColor = if (hubState.isRunning) GreenTintBg else SurveillanceSurface,
+                        borderColor = if (hubState.isRunning) NeonGreen.copy(alpha = 0.65f) else SurveillanceBorder,
                         onClick = {
-                            showDiscoveryDialog = true
-                            if (!discoveryState.isScanning) {
-                                viewModel.scanForNetworkCameras()
-                            }
+                            quickHubCopyNotice = null
+                            viewModel.refreshHubNetworkEndpoints()
+                            showQuickHubDialog = true
                         },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .semantics { contentDescription = findCamerasLabel }
-                            .testTag("discover_cameras_btn"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (unaddedFoundCount > 0 || discoveryState.isScanning) NeonCyan else SurveillanceSurface,
-                            contentColor = if (unaddedFoundCount > 0 || discoveryState.isScanning) Color.Black else NeonCyan
-                        )
-                    ) {
-                        if (discoveryState.isScanning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.Black
-                            )
+                        modifier = Modifier.testTag("quick_hub_status_btn")
+                    )
+
+                    // Language Quick Toggle
+                    OmniHeaderPill(
+                        label = if (isTurkishActive) {
+                            stringResource(R.string.language_quick_badge_tr)
                         } else {
-                            Icon(
-                                Icons.Default.Router,
-                                contentDescription = null,
-                                modifier = Modifier.size(19.dp)
+                            stringResource(R.string.language_quick_badge_en)
+                        },
+                        accent = NeonCyan,
+                        containerColor = CyanTintBg,
+                        borderColor = NeonCyan.copy(alpha = 0.45f),
+                        onClick = {
+                            viewModel.setAppLanguage(
+                                if (isTurkishActive) AppLocaleManager.LANG_ENGLISH else AppLocaleManager.LANG_TURKISH
                             )
-                        }
-                    }
-
-                    // Show Over Other Apps (YouTube / System Overlay)
-                    FilledIconButton(
-                        onClick = {
-                            canDrawOverlays = Settings.canDrawOverlays(context)
-                            if (isSystemOverlayActive) {
-                                viewModel.stopSystemOverlayOverApps()
-                            } else if (canDrawOverlays) {
-                                viewModel.startSystemOverlayOverApps()
-                            } else {
-                                showOverlayPermissionDialog = true
-                            }
                         },
-                        modifier = Modifier.size(40.dp).testTag("over_apps_overlay_btn"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (isSystemOverlayActive) NeonGreen else SurveillanceSurface,
-                            contentColor = if (isSystemOverlayActive) Color.Black else NeonCyan
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.Layers,
-                            contentDescription = stringResource(R.string.live_show_over_other_apps),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                        modifier = Modifier.testTag("quick_language_toggle_btn")
+                    )
 
-                    // Float All / Clear Floating
-                    FilledIconButton(
-                        onClick = {
-                            canDrawOverlays = Settings.canDrawOverlays(context)
-                            if (floatingWindows.size >= cameras.size && cameras.isNotEmpty()) {
-                                viewModel.closeAllFloatingWindows()
-                            } else {
-                                viewModel.floatAllCameras()
-                                if (!canDrawOverlays) {
-                                    showOverlayPermissionDialog = true
-                                }
-                            }
+                    // Global Audio Mute Pill
+                    OmniHeaderPill(
+                        label = if (isGlobalMuted) {
+                            stringResource(R.string.sound_muted_short)
+                        } else {
+                            stringResource(R.string.sound_on_short)
                         },
-                        modifier = Modifier.size(40.dp).testTag("float_all_btn"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (floatingWindows.isNotEmpty()) NeonCyan else SurveillanceSurface,
-                            contentColor = if (floatingWindows.isNotEmpty()) Color.Black else Color.White
-                        )
-                    ) {
-                        Icon(
-                            if (floatingWindows.size >= cameras.size && cameras.isNotEmpty()) Icons.Default.Close else Icons.Default.PictureInPictureAlt,
-                            contentDescription = if (floatingWindows.isNotEmpty()) {
-                                stringResource(R.string.live_close_floating_windows)
-                            } else {
-                                stringResource(R.string.live_float_all_cameras)
-                            },
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                        icon = if (isGlobalMuted) {
+                            Icons.AutoMirrored.Filled.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                        accent = if (isGlobalMuted) NeonRed else NeonCyan,
+                        containerColor = if (isGlobalMuted) RedTintBg else SurveillanceSurface,
+                        borderColor = if (isGlobalMuted) NeonRed.copy(alpha = 0.6f) else SurveillanceBorder,
+                        onClick = { viewModel.toggleGlobalMute() },
+                        modifier = Modifier.testTag("global_mute_toggle_btn")
+                    )
 
-                    // Toggle Technical Details (hidden by default)
-                    FilledIconButton(
-                        onClick = { viewModel.toggleTechnicalDetails() },
-                        modifier = Modifier.size(40.dp).testTag("toggle_details_btn"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (showTechnicalDetails) NeonCyan else SurveillanceSurface,
-                            contentColor = if (showTechnicalDetails) Color.Black else Color.White
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.Info,
-                            contentDescription = stringResource(R.string.live_show_technical_details),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // Toggle Grid 1x1 / 2x2
-                    FilledIconButton(
-                        onClick = { viewModel.setGridColumns(if (gridColumns == 1) 2 else 1) },
-                        modifier = Modifier.size(40.dp).testTag("grid_toggle_btn"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = SurveillanceSurface,
-                            contentColor = NeonCyan
-                        )
-                    ) {
-                        Icon(
-                            if (gridColumns == 1) Icons.Default.GridView else Icons.Default.ViewAgenda,
-                            contentDescription = if (gridColumns == 1) {
-                                stringResource(R.string.live_grid_2x2)
-                            } else {
-                                stringResource(R.string.live_grid_single)
-                            },
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // TV Mode Toggle
-                    FilledIconButton(
-                        onClick = { viewModel.toggleTvMode() },
-                        modifier = Modifier.size(40.dp).testTag("tv_mode_toggle"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (isTvMode) NeonAmber else SurveillanceSurface,
-                            contentColor = if (isTvMode) Color.Black else Color.White
-                        )
-                    ) {
-                        Icon(
-                            Icons.Default.Tv,
-                            contentDescription = stringResource(R.string.live_tv_mode),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // Complete App Exit / Shutdown Button
+                    // Clean Power / Exit Button (48dp accessible hit target)
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .clickable(enabled = !isShuttingDown) { showExitAppDialog = true }
                             .testTag("exit_app_btn"),
@@ -539,19 +333,101 @@ fun LiveMultiCamScreen(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = Color(0xFF3D161D),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, NeonRed.copy(alpha = 0.65f)),
-                            modifier = Modifier.size(40.dp)
+                            color = RedTintBg,
+                            border = BorderStroke(1.dp, NeonRed.copy(alpha = 0.55f)),
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.PowerSettingsNew,
                                     contentDescription = stringResource(R.string.exit_app_btn_desc),
                                     tint = NeonRed,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
+                    }
+                }
+
+                // Tier 2: Ergonomic Labeled Quick-Action Strip (zero cryptic bare icon circles)
+                val findCamerasLabel = stringResource(R.string.live_find_network_cameras)
+                val allRecording = cameras.isNotEmpty() && recordingCameras.size >= cameras.size
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item(key = "scan_lan") {
+                        OmniQuickActionChip(
+                            label = stringResource(R.string.live_quick_scan),
+                            icon = Icons.Default.Router,
+                            active = unaddedFoundCount > 0 || discoveryState.isScanning,
+                            accent = if (unaddedFoundCount > 0) NeonGreen else NeonCyan,
+                            badgeCount = unaddedFoundCount,
+                            isLoading = discoveryState.isScanning,
+                            onClick = {
+                                showDiscoveryDialog = true
+                                if (!discoveryState.isScanning) {
+                                    viewModel.scanForNetworkCameras()
+                                }
+                            },
+                            modifier = Modifier
+                                .semantics { contentDescription = findCamerasLabel }
+                                .testTag("discover_cameras_btn")
+                        )
+                    }
+
+                    item(key = "grid_layout") {
+                        OmniQuickActionChip(
+                            label = if (gridColumns == 1) {
+                                stringResource(R.string.live_quick_layout_single)
+                            } else {
+                                stringResource(R.string.live_quick_layout_grid)
+                            },
+                            icon = if (gridColumns == 1) Icons.Default.ViewAgenda else Icons.Default.GridView,
+                            active = false,
+                            accent = NeonCyan,
+                            onClick = { viewModel.setGridColumns(if (gridColumns == 1) 2 else 1) },
+                            modifier = Modifier.testTag("grid_toggle_btn")
+                        )
+                    }
+
+                    if (cameras.isNotEmpty()) {
+                        item(key = "record_all") {
+                            OmniQuickActionChip(
+                                label = if (allRecording) {
+                                    stringResource(R.string.live_quick_stop_all)
+                                } else {
+                                    stringResource(R.string.live_quick_rec_all)
+                                },
+                                icon = if (allRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                                active = recordingCameras.isNotEmpty(),
+                                accent = NeonRed,
+                                onClick = {
+                                    if (allRecording) {
+                                        cameras.forEach { viewModel.stopRecording(it.id) }
+                                    } else {
+                                        cameras.forEach { cam ->
+                                            if (!recordingCameras.contains(cam.id)) {
+                                                viewModel.startManualRecording(cam)
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("record_all_toggle_btn")
+                            )
+                        }
+                    }
+
+                    item(key = "control_center") {
+                        OmniQuickActionChip(
+                            label = stringResource(R.string.live_quick_tools),
+                            icon = Icons.Default.Tune,
+                            active = activeToolsCount > 0,
+                            accent = if (activeToolsCount > 0) NeonGreen else NeonCyan,
+                            badgeCount = activeToolsCount,
+                            onClick = { showControlCenterSheet = true },
+                            modifier = Modifier.testTag("live_control_center_btn")
+                        )
                     }
                 }
             }
@@ -562,14 +438,14 @@ fun LiveMultiCamScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { showOverlayPermissionDialog = true }
                         .testTag("enable_over_apps_banner"),
-                    color = NeonCyan.copy(alpha = 0.14f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f))
+                    color = CyanTintBg,
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -581,7 +457,7 @@ fun LiveMultiCamScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = stringResource(R.string.live_watch_over_apps_banner),
-                                color = Color.White,
+                                color = TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -592,7 +468,7 @@ fun LiveMultiCamScreen(
                             text = stringResource(R.string.live_enable_action),
                             color = NeonCyan,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -610,14 +486,14 @@ fun LiveMultiCamScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { showDiscoveryDialog = true }
                         .testTag("network_discovery_banner"),
-                    color = NeonGreen.copy(alpha = 0.14f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, NeonGreen.copy(alpha = 0.65f))
+                    color = GreenTintBg,
+                    border = BorderStroke(1.dp, NeonGreen.copy(alpha = 0.55f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -633,7 +509,7 @@ fun LiveMultiCamScreen(
                                 } else {
                                     stringResource(R.string.live_found_many_cameras, suggestedCameras.size)
                                 },
-                                color = Color.White,
+                                color = TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -644,7 +520,7 @@ fun LiveMultiCamScreen(
                             text = stringResource(R.string.live_connect_action),
                             color = NeonGreen,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -659,14 +535,14 @@ fun LiveMultiCamScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 viewModel.markAlertRead(alert.id)
                                 cameras.find { it.id == alert.cameraId }?.let { onSelectCamera(it) }
                             }
                             .testTag("motion_alert_banner"),
-                        color = NeonAmber.copy(alpha = 0.15f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, NeonAmber)
+                        color = AmberTintBg,
+                        border = BorderStroke(1.dp, NeonAmber.copy(alpha = 0.7f))
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -676,14 +552,14 @@ fun LiveMultiCamScreen(
                                 Icons.Default.Warning,
                                 contentDescription = stringResource(R.string.nav_alerts_desc),
                                 tint = NeonAmber,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = stringResource(R.string.live_motion_banner, alert.cameraName),
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                color = TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -691,8 +567,8 @@ fun LiveMultiCamScreen(
                             Text(
                                 text = stringResource(R.string.live_view_action),
                                 color = NeonAmber,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -708,13 +584,13 @@ fun LiveMultiCamScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .testTag("live_status_banner"),
-                        color = NeonCyan.copy(alpha = 0.14f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f))
+                        color = CyanTintBg,
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -722,11 +598,11 @@ fun LiveMultiCamScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
                             ) {
-                                Icon(Icons.Default.Info, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Info, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(17.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = statusMsg,
-                                    color = Color.White,
+                                    color = TextPrimary,
                                     fontSize = 12.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -734,7 +610,7 @@ fun LiveMultiCamScreen(
                             }
                             IconButton(
                                 onClick = { viewModel.clearLocalExportStatus() },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = stringResource(R.string.common_close), tint = NeonCyan, modifier = Modifier.size(16.dp))
                             }
@@ -754,10 +630,10 @@ fun LiveMultiCamScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .testTag("live_battery_optimization_banner"),
-                    color = NeonAmber.copy(alpha = 0.14f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, NeonAmber.copy(alpha = 0.7f))
+                    color = AmberTintBg,
+                    border = BorderStroke(1.dp, NeonAmber.copy(alpha = 0.65f))
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
@@ -772,7 +648,7 @@ fun LiveMultiCamScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = stringResource(R.string.live_battery_warning_banner),
-                            color = Color.White,
+                            color = TextPrimary,
                             fontSize = 12.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -786,7 +662,7 @@ fun LiveMultiCamScreen(
                                 text = stringResource(R.string.live_battery_fix_action),
                                 color = NeonAmber,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Black,
+                                fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -806,39 +682,33 @@ fun LiveMultiCamScreen(
                 }
             }
 
-            // Empty State or Camera Grid
+            // Empty State or Camera Matrix Grid
             if (cameras.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize().weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Default.Videocam,
-                            contentDescription = null,
-                            tint = Color.Gray,
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(R.string.live_empty_title),
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.live_empty_subtitle),
-                            color = Color.Gray,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
+                OmniEmptyStateCard(
+                    icon = Icons.Default.Videocam,
+                    title = stringResource(R.string.live_empty_title),
+                    subtitle = stringResource(R.string.live_empty_subtitle),
+                    accent = NeonCyan,
+                    primaryActionLabel = stringResource(R.string.live_quick_scan),
+                    primaryActionIcon = Icons.Default.Router,
+                    onPrimaryAction = {
+                        showDiscoveryDialog = true
+                        if (!discoveryState.isScanning) viewModel.scanForNetworkCameras()
+                    },
+                    secondaryActionLabel = stringResource(R.string.live_add_camera),
+                    secondaryActionIcon = Icons.Default.Add,
+                    onSecondaryAction = {
+                        cameraToEdit = null
+                        suggestedCameraPrefill = null
+                        showCameraDialog = true
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             } else {
                 val effectiveCols = if (isTvMode) 2 else gridColumns
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(effectiveCols),
-                    contentPadding = PaddingValues(12.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 88.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
@@ -868,16 +738,23 @@ fun LiveMultiCamScreen(
                         val sizeScale = feedSizeScales[camera.id] ?: 1.0f
                         var menuExpanded by remember { mutableStateOf(false) }
 
+                        val cardBorderColor = when {
+                            isRecording -> NeonRed.copy(alpha = 0.65f)
+                            telemetry.isMotionDetected -> NeonAmber.copy(alpha = 0.75f)
+                            else -> SurveillanceBorder
+                        }
+
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("camera_card_${camera.id}"),
                             colors = CardDefaults.cardColors(containerColor = SurveillanceCardBg),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, cardBorderColor),
                             elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
                         ) {
                             Column {
-                                // Resizable Video Preview (Adapts 16:9 <-> 9:16 with rotation, zero black sides)
+                                // Resizable Video Preview
                                 val sourceAspect = parseResolutionAspectRatio(telemetry.resolution)
                                 val rotatedAspect = computeEffectiveContainerAspectRatio(sourceAspect, camera.rotationDegrees)
                                 val dynamicAspectRatio = (rotatedAspect / sizeScale).coerceIn(0.45f, 2.4f)
@@ -887,7 +764,6 @@ fun LiveMultiCamScreen(
                                         .aspectRatio(dynamicAspectRatio)
                                 ) {
                                     if (isFloating) {
-                                        // Yield the single ExoPlayer video surface to the active floating window (in-app or system overlay)
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
@@ -908,7 +784,7 @@ fun LiveMultiCamScreen(
                                                 )
                                                 Text(
                                                     text = stringResource(R.string.live_floating_active_hint),
-                                                    color = Color.White.copy(alpha = 0.8f),
+                                                    color = TextPrimary.copy(alpha = 0.85f),
                                                     fontSize = 11.sp,
                                                     textAlign = TextAlign.Center
                                                 )
@@ -927,14 +803,14 @@ fun LiveMultiCamScreen(
                                         )
                                     }
 
-                                    // Corner drag-to-resize grip for individual feed cards
+                                    // Corner drag-to-resize grip
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
                                             .padding(6.dp)
                                             .size(28.dp)
                                             .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.55f))
+                                            .background(Color.Black.copy(alpha = 0.6f))
                                             .pointerInput(camera.id, sizeScale) {
                                                 var currentScale = sizeScale
                                                 detectDragGestures(
@@ -961,29 +837,116 @@ fun LiveMultiCamScreen(
                                     }
                                 }
 
-                                // Simple, Clean Card Toolbar
+                                // Practical, Consistent Card Action Dock
+                                val isWideCard = effectiveCols == 1 || sizeScale >= 1.35f
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(SurveillanceSurface)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = camera.name,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f).padding(end = 4.dp)
-                                    )
+                                    // Primary Action: Record / Stop Pill (clear, unmistakable)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isRecording) NeonRed.copy(alpha = 0.22f) else SurveillanceCardBg,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isRecording) NeonRed.copy(alpha = 0.75f) else SurveillanceBorder
+                                        ),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                if (isRecording) {
+                                                    viewModel.stopRecording(camera.id)
+                                                } else {
+                                                    viewModel.startManualRecording(camera)
+                                                }
+                                            }
+                                            .testTag("record_cam_${camera.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = if (isWideCard) 11.dp else 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (isRecording) {
+                                                OmniPulsingDot(color = NeonRed)
+                                                Icon(
+                                                    Icons.Default.Stop,
+                                                    contentDescription = stringResource(R.string.live_stop_recording),
+                                                    tint = NeonRed,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Default.FiberManualRecord,
+                                                    contentDescription = stringResource(R.string.live_record),
+                                                    tint = NeonRed,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (isRecording) {
+                                                    stringResource(R.string.live_card_stop_short)
+                                                } else {
+                                                    stringResource(R.string.live_card_rec_short)
+                                                },
+                                                color = if (isRecording) NeonRed else TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
 
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        // Rotate Video Quick Button (shown directly in 1-col/TV; also always in More menu)
+                                    // Secondary Quick Actions Row
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (isWideCard) {
+                                            // PTZ Quick Action on wide cards
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = SurveillanceCardBg,
+                                                border = BorderStroke(1.dp, SurveillanceBorderSubtle),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 36.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .clickable { viewModel.selectFullscreenCamera(camera, openPtz = true) }
+                                                    .testTag("ptz_cam_${camera.id}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.ControlCamera,
+                                                        contentDescription = stringResource(R.string.live_menu_ptz),
+                                                        tint = NeonCyan,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = stringResource(R.string.live_card_ptz_short),
+                                                        color = TextPrimary,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                        }
+
+                                        // Rotate Quick Button (shown in wide card or if rotated)
                                         val isRotated = normalizeRotationDegrees(camera.rotationDegrees) != 0f
-                                        if (effectiveCols == 1 || isTvMode || isRotated) {
+                                        if (isWideCard || isRotated) {
                                             IconButton(
                                                 onClick = { cameraToRotateId = camera.id },
                                                 modifier = Modifier.size(36.dp).testTag("rotate_cam_${camera.id}")
@@ -991,13 +954,13 @@ fun LiveMultiCamScreen(
                                                 Icon(
                                                     Icons.Default.RotateRight,
                                                     contentDescription = stringResource(R.string.live_rotate_video),
-                                                    tint = if (isRotated) NeonCyan else Color.White.copy(alpha = 0.8f),
+                                                    tint = if (isRotated) NeonCyan else TextSecondary,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
 
-                                        // Float / Pop Out Button (also floats over YouTube if overlay permission granted)
+                                        // Float / Pop Out Button
                                         IconButton(
                                             onClick = {
                                                 canDrawOverlays = Settings.canDrawOverlays(context)
@@ -1015,44 +978,21 @@ fun LiveMultiCamScreen(
                                                 } else {
                                                     stringResource(R.string.live_open_floating)
                                                 },
-                                                tint = if (isFloating) NeonCyan else Color.White.copy(alpha = 0.8f),
+                                                tint = if (isFloating) NeonCyan else TextSecondary,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
 
-                                        // Record Button
-                                        IconButton(
-                                            onClick = {
-                                                if (isRecording) {
-                                                    viewModel.stopRecording(camera.id)
-                                                } else {
-                                                    viewModel.startManualRecording(camera)
-                                                }
-                                            },
-                                            modifier = Modifier.size(36.dp).testTag("record_cam_${camera.id}")
-                                        ) {
-                                            Icon(
-                                                if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                                                contentDescription = if (isRecording) {
-                                                    stringResource(R.string.live_stop_recording)
-                                                } else {
-                                                    stringResource(R.string.live_record)
-                                                },
-                                                tint = if (isRecording) NeonRed else Color.White.copy(alpha = 0.8f),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-
-                                        // Overflow Menu (Settings, Reset Size, Fullscreen, Motion Test, Remove)
+                                        // Classified Overflow Menu (View & Control | Capture & Config | Danger Zone)
                                         Box {
                                             IconButton(
                                                 onClick = { menuExpanded = true },
-                                                modifier = Modifier.size(40.dp).testTag("more_cam_${camera.id}")
+                                                modifier = Modifier.size(36.dp).testTag("more_cam_${camera.id}")
                                             ) {
                                                 Icon(
                                                     Icons.Default.MoreVert,
                                                     contentDescription = stringResource(R.string.live_more_options),
-                                                    tint = Color.White.copy(alpha = 0.8f),
+                                                    tint = TextPrimary,
                                                     modifier = Modifier.size(19.dp)
                                                 )
                                             }
@@ -1062,8 +1002,12 @@ fun LiveMultiCamScreen(
                                                 onDismissRequest = { menuExpanded = false },
                                                 containerColor = SurveillanceCardBg
                                             ) {
+                                                OmniMenuDividerHeader(
+                                                    label = stringResource(R.string.live_cam_cat_view),
+                                                    showTopDivider = false
+                                                )
                                                 DropdownMenuItem(
-                                                    text = { Text(stringResource(R.string.live_menu_fullscreen), color = Color.White) },
+                                                    text = { Text(stringResource(R.string.live_menu_fullscreen), color = TextPrimary) },
                                                     leadingIcon = { Icon(Icons.Default.Fullscreen, contentDescription = null, tint = NeonCyan) },
                                                     onClick = {
                                                         menuExpanded = false
@@ -1071,16 +1015,24 @@ fun LiveMultiCamScreen(
                                                     }
                                                 )
                                                 DropdownMenuItem(
-                                                    text = { Text(stringResource(R.string.live_menu_ptz), color = Color.White) },
-                                                    leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null, tint = NeonCyan) },
+                                                    text = { Text(stringResource(R.string.live_menu_ptz), color = TextPrimary) },
+                                                    leadingIcon = { Icon(Icons.Default.ControlCamera, contentDescription = null, tint = NeonCyan) },
                                                     onClick = {
                                                         menuExpanded = false
                                                         viewModel.selectFullscreenCamera(camera, openPtz = true)
                                                     }
                                                 )
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.live_rotate_video), color = TextPrimary) },
+                                                    leadingIcon = { Icon(Icons.Default.RotateRight, contentDescription = null, tint = NeonCyan) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        cameraToRotateId = camera.id
+                                                    }
+                                                )
                                                 if (sizeScale != 1.0f) {
                                                     DropdownMenuItem(
-                                                        text = { Text(stringResource(R.string.live_menu_reset_size), color = Color.White) },
+                                                        text = { Text(stringResource(R.string.live_menu_reset_size), color = TextPrimary) },
                                                         leadingIcon = { Icon(Icons.Default.GridView, contentDescription = null, tint = NeonCyan) },
                                                         onClick = {
                                                             menuExpanded = false
@@ -1088,33 +1040,35 @@ fun LiveMultiCamScreen(
                                                         }
                                                     )
                                                 }
-                                                DropdownMenuItem(
-                                                    text = { Text(stringResource(R.string.live_rotate_video), color = Color.White) },
-                                                    leadingIcon = { Icon(Icons.Default.RotateRight, contentDescription = null, tint = NeonCyan) },
-                                                    onClick = {
-                                                        menuExpanded = false
-                                                        cameraToRotateId = camera.id
-                                                    }
+
+                                                OmniMenuDividerHeader(
+                                                    label = stringResource(R.string.live_cam_cat_manage),
+                                                    showTopDivider = true
                                                 )
                                                 DropdownMenuItem(
-                                                    text = { Text(stringResource(R.string.live_menu_camera_settings), color = Color.White) },
-                                                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White) },
-                                                    onClick = {
-                                                        menuExpanded = false
-                                                        cameraToEdit = camera
-                                                        showCameraDialog = true
-                                                    }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text(stringResource(R.string.fullscreen_snapshot), color = Color.White) },
-                                                    leadingIcon = { Icon(Icons.Default.Camera, contentDescription = null, tint = NeonCyan) },
+                                                    text = { Text(stringResource(R.string.fullscreen_snapshot), color = TextPrimary) },
+                                                    leadingIcon = { Icon(Icons.Default.Camera, contentDescription = null, tint = NeonGreen) },
                                                     onClick = {
                                                         menuExpanded = false
                                                         viewModel.captureCameraSnapshot(camera)
                                                     }
                                                 )
                                                 DropdownMenuItem(
-                                                    text = { Text(stringResource(R.string.live_menu_remove_camera), color = NeonRed) },
+                                                    text = { Text(stringResource(R.string.live_menu_camera_settings), color = TextPrimary) },
+                                                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, tint = TextSecondary) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        cameraToEdit = camera
+                                                        showCameraDialog = true
+                                                    }
+                                                )
+
+                                                OmniMenuDividerHeader(
+                                                    label = stringResource(R.string.live_cam_cat_danger),
+                                                    showTopDivider = true
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.live_menu_remove_camera), color = NeonRed, fontWeight = FontWeight.Bold) },
                                                     leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = NeonRed) },
                                                     onClick = {
                                                         menuExpanded = false
@@ -1132,7 +1086,7 @@ fun LiveMultiCamScreen(
             }
         }
 
-        // Add Camera FAB
+        // Add Camera FAB (sleek squircle M3 accent)
         FloatingActionButton(
             onClick = {
                 cameraToEdit = null
@@ -1141,13 +1095,63 @@ fun LiveMultiCamScreen(
             },
             containerColor = NeonCyan,
             contentColor = Color.Black,
-            shape = CircleShape,
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(20.dp)
+                .padding(18.dp)
                 .testTag("add_camera_fab")
         ) {
             Icon(Icons.Default.Add, contentDescription = stringResource(R.string.live_add_camera))
+        }
+
+        // Classified Live Control Center Sheet
+        if (showControlCenterSheet) {
+            LiveControlCenterSheet(
+                gridColumns = gridColumns,
+                showTechnicalDetails = showTechnicalDetails,
+                isTvMode = isTvMode,
+                isSystemOverlayActive = isSystemOverlayActive,
+                floatingCount = floatingWindows.size,
+                totalCameras = cameras.size,
+                isHubRunning = hubState.isRunning,
+                hasVpnEndpoint = hubState.vpnEndpoints.isNotEmpty(),
+                onToggleGrid = { viewModel.setGridColumns(if (gridColumns == 1) 2 else 1) },
+                onToggleTechnicalDetails = { viewModel.toggleTechnicalDetails() },
+                onToggleTvMode = { viewModel.toggleTvMode() },
+                onToggleSystemOverlay = {
+                    canDrawOverlays = Settings.canDrawOverlays(context)
+                    if (isSystemOverlayActive) {
+                        viewModel.stopSystemOverlayOverApps()
+                    } else if (canDrawOverlays) {
+                        viewModel.startSystemOverlayOverApps()
+                    } else {
+                        showControlCenterSheet = false
+                        showOverlayPermissionDialog = true
+                    }
+                },
+                onToggleFloatAll = {
+                    canDrawOverlays = Settings.canDrawOverlays(context)
+                    if (floatingWindows.size >= cameras.size && cameras.isNotEmpty()) {
+                        viewModel.closeAllFloatingWindows()
+                    } else {
+                        viewModel.floatAllCameras()
+                        if (!canDrawOverlays) {
+                            showControlCenterSheet = false
+                            showOverlayPermissionDialog = true
+                        }
+                    }
+                },
+                onOpenNetworkDiscovery = {
+                    showDiscoveryDialog = true
+                    if (!discoveryState.isScanning) viewModel.scanForNetworkCameras()
+                },
+                onOpenQuickHub = {
+                    quickHubCopyNotice = null
+                    viewModel.refreshHubNetworkEndpoints()
+                    showQuickHubDialog = true
+                },
+                onDismiss = { showControlCenterSheet = false }
+            )
         }
 
         // Overlay ("Show Over Other Apps") Permission Dialog

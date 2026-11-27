@@ -107,4 +107,57 @@ class MainActivityRobolectricTest {
         composeTestRule.onAllNodesWithText("CamTwo").onFirst().assertIsDisplayed()
         composeTestRule.onAllNodesWithText("2 Cams", substring = true).onFirst().assertIsDisplayed()
     }
+
+    @Test
+    fun liveControlCenterSheet_andClassifiedStorageTabs_workCleanly() {
+        composeTestRule.waitForIdle()
+
+        // Open classified Live Control Center sheet via quick action chip
+        composeTestRule.onNodeWithTag("live_control_center_btn").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("live_control_center_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("toggle_details_btn").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tv_mode_toggle").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("over_apps_overlay_btn").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("float_all_btn").performScrollTo().assertIsDisplayed()
+
+        // Toggle details inside Control Center sheet and then close sheet cleanly
+        composeTestRule.onNodeWithTag("toggle_details_btn").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Close").performClick()
+        composeTestRule.waitForIdle()
+
+        // Navigate through all redesigned tabs
+        composeTestRule.onNodeWithTag("bottom_nav_alerts").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("motion_alerts_screen").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("bottom_nav_schedules").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("schedule_screen").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("bottom_nav_recordings").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("recordings_screen").assertIsDisplayed()
+
+        // Navigate to Storage & verify 3 classified menu tabs
+        composeTestRule.onNodeWithTag("bottom_nav_cloud").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("cloud_storage_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("storage_tab_hub").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("storage_tab_local").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("storage_tab_system").assertIsDisplayed()
+
+        // Switch to Local & Rules tab
+        composeTestRule.onNodeWithTag("storage_tab_local").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("local_storage_options_card").assertIsDisplayed()
+
+        // Switch to Cloud & System tab
+        composeTestRule.onNodeWithTag("storage_tab_system").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("language_selector_card").performScrollTo().assertIsDisplayed()
+    }
 }
+

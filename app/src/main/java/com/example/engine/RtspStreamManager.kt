@@ -1,6 +1,10 @@
 package com.example.engine
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -60,6 +64,14 @@ class RtspStreamManager(private val context: Context) {
         val isFromHeadless: Boolean = false
     )
 
+    data class LoadControlProfile(
+        val minBufferMs: Int,
+        val maxBufferMs: Int,
+        val bufferForPlaybackMs: Int,
+        val bufferForPlaybackAfterRebufferMs: Int,
+        val targetBufferBytes: Int
+    )
+
     private val playerMap = ConcurrentHashMap<String, ExoPlayer>()
     private val playerFlowMap = ConcurrentHashMap<String, MutableStateFlow<ExoPlayer?>>()
     private val telemetryMap = ConcurrentHashMap<String, MutableStateFlow<StreamTelemetry>>()
@@ -76,14 +88,53 @@ class RtspStreamManager(private val context: Context) {
     private val recoveryAttemptsMap = ConcurrentHashMap<String, Int>()
     private val healthySecondsMap = ConcurrentHashMap<String, Int>()
     private val lastVideoSizeMap = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val lastHeadlessAccessAtMsMap = ConcurrentHashMap<String, Long>()
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var telemetryJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastNetworkRecoveryMs: Long = 0L
 
     init {
         FloatingOverlayStateHolder.initAudioSettings(context)
         observeGlobalMuteState()
+        registerNetworkRecoveryCallback()
         startTelemetryLoop()
+    }
+
+    private fun registerNetworkRecoveryCallback() {
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastNetworkRecoveryMs < 2_500L) return
+                    lastNetworkRecoveryMs = now
+                    mainHandler.postDelayed({
+                        for ((id, cam) in activeCameraMap) {
+                            val telemetry = telemetryMap[id]?.value ?: continue
+                            val player = playerMap[id]
+                            val needsKick = telemetry.hasError ||
+                                !telemetry.isLive ||
+                                player == null ||
+                                player.playbackState == Player.STATE_ENDED ||
+                                player.playbackState == Player.STATE_IDLE
+                            if (needsKick) {
+                                recoveryAttemptsMap[id] = 0
+                                lastRetryAtMap[id] = 0L
+                                recoverCameraStream(cam, forceRebuild = telemetry.hasError)
+                            }
+                        }
+                    }, 600L)
+                }
+            }
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+        }
     }
 
     private fun observeGlobalMuteState() {
@@ -155,7 +206,10 @@ class RtspStreamManager(private val context: Context) {
         attachedSurfaceCountMap[cameraId] = (attachedSurfaceCountMap[cameraId] ?: 0) + 1
         surfaceGraceUntilMsMap[cameraId] = System.currentTimeMillis() + SURFACE_SWITCH_GRACE_MS
         stalledSecondsMap[cameraId] = 0
-        releaseHeadlessGrabber(cameraId)
+        val tv = activeTextureViews[cameraId]?.get()
+        if (tv != null && tv.isAvailable) {
+            releaseHeadlessGrabber(cameraId)
+        }
     }
 
     fun onSurfaceDetached(cameraId: String) {
@@ -169,6 +223,7 @@ class RtspStreamManager(private val context: Context) {
 
     private fun releaseHeadlessGrabber(cameraId: String) {
         grabberBoundPlayerMap.remove(cameraId)
+        lastHeadlessAccessAtMsMap.remove(cameraId)
         headlessGrabbers.remove(cameraId)?.let { grabber ->
             val surface = grabber.surface
             if (surface != null) {
@@ -182,9 +237,9 @@ class RtspStreamManager(private val context: Context) {
 
     fun reattachTextureView(cameraId: String, textureView: TextureView) {
         activeTextureViews[cameraId] = WeakReference(textureView)
-        releaseHeadlessGrabber(cameraId)
         surfaceGraceUntilMsMap[cameraId] = System.currentTimeMillis() + SURFACE_SWITCH_GRACE_MS
         if (textureView.isAvailable) {
+            releaseHeadlessGrabber(cameraId)
             try {
                 playerMap[cameraId]?.setVideoTextureView(textureView)
             } catch (_: Exception) {}
@@ -293,14 +348,15 @@ class RtspStreamManager(private val context: Context) {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val loadProfile = computeLoadControlProfile(isLiveRtsp)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 1_500,
-                /* maxBufferMs = */ 8_000,
-                /* bufferForPlaybackMs = */ 300,
-                /* bufferForPlaybackAfterRebufferMs = */ 600
+                /* minBufferMs = */ loadProfile.minBufferMs,
+                /* maxBufferMs = */ loadProfile.maxBufferMs,
+                /* bufferForPlaybackMs = */ loadProfile.bufferForPlaybackMs,
+                /* bufferForPlaybackAfterRebufferMs = */ loadProfile.bufferForPlaybackAfterRebufferMs
             )
-            .setTargetBufferBytes(MAX_LIVE_BUFFER_BYTES_PER_CAMERA)
+            .setTargetBufferBytes(loadProfile.targetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .setBackBuffer(0, false)
             .build()
@@ -465,7 +521,8 @@ class RtspStreamManager(private val context: Context) {
                     grabberBoundPlayerMap[camera.id] = WeakReference(player)
                 }
             } else if (recordingCameraIds[camera.id] == true) {
-                ensureHeadlessGrabberLocked(camera.id, player, 640, 368)
+                val (vw, vh) = lastVideoSizeMap[camera.id] ?: (640 to 368)
+                ensureHeadlessGrabberLocked(camera.id, player, vw, vh)
             }
         }
         return player
@@ -623,6 +680,7 @@ class RtspStreamManager(private val context: Context) {
     ): HeadlessGlFrameGrabber? {
         val safeW = width.coerceIn(320, 960).let { if (it % 2 == 0) it else it - 1 }
         val safeH = height.coerceIn(180, 960).let { if (it % 2 == 0) it else it - 1 }
+        lastHeadlessAccessAtMsMap[cameraId] = System.currentTimeMillis()
         val existing = headlessGrabbers[cameraId]
         if (existing != null && existing.isReady &&
             kotlin.math.abs(existing.width - safeW) <= 16 &&
@@ -647,6 +705,7 @@ class RtspStreamManager(private val context: Context) {
             return null
         }
         headlessGrabbers[cameraId] = created
+        lastHeadlessAccessAtMsMap[cameraId] = System.currentTimeMillis()
         val surface = created.surface
         if (surface != null) {
             try {
@@ -783,6 +842,7 @@ class RtspStreamManager(private val context: Context) {
                 boundMatchesPlayer = existingPlayer != null && !needsSurfaceRebind(boundPlayer, existingPlayer)
             ) && fastGrabber != null
         ) {
+            lastHeadlessAccessAtMsMap[camera.id] = System.currentTimeMillis()
             val (gw, gh) = getAspectPreservingTargetSize(camera.id, maxSide, alignTo)
             val headlessCount = fastGrabber.getReceivedFrameCount().toInt()
             if (previousRenderedToken != Int.MIN_VALUE &&
@@ -979,7 +1039,7 @@ class RtspStreamManager(private val context: Context) {
                 }
             }
             val factory = RtspMediaSource.Factory()
-                .setTimeoutMs(20_000L)
+                .setTimeoutMs(RTSP_SOCKET_TIMEOUT_MS)
                 .setSocketFactory(createRtspSocketFactory())
             val useTcp = resolveUseTcpTransport(camera.transport, attempt)
             factory.setForceUseRtpTcp(useTcp)
@@ -1132,35 +1192,42 @@ class RtspStreamManager(private val context: Context) {
                         flow.value = nextTelemetry
                     }
 
-                    // Background recording guard: keep playWhenReady true and ensure a healthy
-                    // HeadlessGlFrameGrabber is bound whenever no foreground UI TextureView is active.
+                    // Background recording guard & eco idle-grabber reaper:
+                    // keep headless GL grabber alive while recording; reap idle non-recording grabbers after 25s
+                    // to save GPU, battery, and thermals on repurposed spare Android hardware.
                     if (recordingCameraIds[id] == true && !isForegroundCaptureActive(id)) {
                         if (!flow.value.hasError && !player.playWhenReady && player.playbackState != Player.STATE_ENDED) {
                             player.playWhenReady = true
                         }
                         val currentGrabber = headlessGrabbers[id]
                         if (currentGrabber == null || !currentGrabber.isReady) {
-                            val vw = player.videoSize.width.takeIf { it > 0 } ?: 640
-                            val vh = player.videoSize.height.takeIf { it > 0 } ?: 368
+                            val vw = player.videoSize.width.takeIf { it > 0 } ?: (lastVideoSizeMap[id]?.first ?: 640)
+                            val vh = player.videoSize.height.takeIf { it > 0 } ?: (lastVideoSizeMap[id]?.second ?: 368)
                             ensureHeadlessGrabberLocked(id, player, vw, vh)
                         } else if (player.isPlaying &&
                             currentGrabber.lastFrameArrivalAtMs > 0L &&
                             (now - currentGrabber.lastFrameArrivalAtMs) >= HEADLESS_STALL_RECREATE_MS
                         ) {
-                            val vw = player.videoSize.width.takeIf { it > 0 } ?: 640
-                            val vh = player.videoSize.height.takeIf { it > 0 } ?: 368
+                            val vw = player.videoSize.width.takeIf { it > 0 } ?: (lastVideoSizeMap[id]?.first ?: 640)
+                            val vh = player.videoSize.height.takeIf { it > 0 } ?: (lastVideoSizeMap[id]?.second ?: 368)
                             releaseHeadlessGrabber(id)
                             ensureHeadlessGrabberLocked(id, player, vw, vh)
                         }
+                    } else if (recordingCameraIds[id] != true && headlessGrabbers.containsKey(id)) {
+                        val lastAccess = lastHeadlessAccessAtMsMap[id] ?: 0L
+                        if (lastAccess > 0L && (now - lastAccess) >= IDLE_HEADLESS_REAP_MS) {
+                            releaseHeadlessGrabber(id)
+                        }
                     }
 
-                    // Automatic Watchdog: recover from frozen frames, TIME_END_OF_SOURCE, track loss, or errors
+                    // Automatic Watchdog with exponential backoff: recover from frozen frames,
+                    // TIME_END_OF_SOURCE, track loss, or errors without thrashing Wi-Fi/CPU on offline cams
                     if (cam != null) {
                         val lastRetry = lastRetryAtMap[id] ?: 0L
                         val sinceLastRetry = now - lastRetry
-                        val canRetryError = sinceLastRetry >= ERROR_RETRY_COOLDOWN_MS
+                        val canRetryError = sinceLastRetry >= computeReconnectCooldownMs(attemptCount, isError = true)
                         val canRetryEos = sinceLastRetry >= EOS_RETRY_COOLDOWN_MS
-                        val canRetryNormal = sinceLastRetry >= RETRY_COOLDOWN_MS
+                        val canRetryNormal = sinceLastRetry >= computeReconnectCooldownMs(attemptCount, isError = false)
 
                         val shouldRecover = when {
                             flow.value.hasError -> canRetryError
@@ -1209,6 +1276,13 @@ class RtspStreamManager(private val context: Context) {
     }
 
     fun releaseAll() {
+        networkCallback?.let { cb ->
+            runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
         headlessGrabbers.keys.toList().forEach { releaseHeadlessGrabber(it) }
         grabberBoundPlayerMap.clear()
         for ((_, player) in playerMap) {
@@ -1232,6 +1306,7 @@ class RtspStreamManager(private val context: Context) {
         recoveryAttemptsMap.clear()
         healthySecondsMap.clear()
         lastVideoSizeMap.clear()
+        lastHeadlessAccessAtMsMap.clear()
         recordingCameraIds.clear()
         uiCaptureInFlight.clear()
         lastGrabberFrameCounts.clear()
@@ -1240,12 +1315,55 @@ class RtspStreamManager(private val context: Context) {
     companion object {
         const val ABNORMAL_BUFFERED_THRESHOLD_MS = 3_600_000L
         const val STARTUP_GRACE_MS = 14_000L
+        const val RTSP_SOCKET_TIMEOUT_MS = 10_000L
         const val SURFACE_SWITCH_GRACE_MS = 3_000L
         const val EOS_RETRY_COOLDOWN_MS = 3_000L
         const val RETRY_COOLDOWN_MS = 8_000L
         const val ERROR_RETRY_COOLDOWN_MS = 15_000L
         const val HEADLESS_STALL_RECREATE_MS = 6_000L
+        const val IDLE_HEADLESS_REAP_MS = 25_000L
         const val MAX_LIVE_BUFFER_BYTES_PER_CAMERA = 12 * 1024 * 1024
+        const val MAX_RTSP_LIVE_BUFFER_BYTES_PER_CAMERA = 6 * 1024 * 1024
+
+        fun computeLoadControlProfile(isLiveRtsp: Boolean): LoadControlProfile {
+            return if (isLiveRtsp) {
+                LoadControlProfile(
+                    minBufferMs = 500,
+                    maxBufferMs = 4_000,
+                    bufferForPlaybackMs = 200,
+                    bufferForPlaybackAfterRebufferMs = 400,
+                    targetBufferBytes = MAX_RTSP_LIVE_BUFFER_BYTES_PER_CAMERA
+                )
+            } else {
+                LoadControlProfile(
+                    minBufferMs = 1_500,
+                    maxBufferMs = 8_000,
+                    bufferForPlaybackMs = 300,
+                    bufferForPlaybackAfterRebufferMs = 600,
+                    targetBufferBytes = MAX_LIVE_BUFFER_BYTES_PER_CAMERA
+                )
+            }
+        }
+
+        fun computeReconnectCooldownMs(attempt: Int, isError: Boolean): Long {
+            val safeAttempt = attempt.coerceAtLeast(0)
+            return if (isError) {
+                when (safeAttempt) {
+                    0 -> 5_000L
+                    1 -> 10_000L
+                    2 -> 18_000L
+                    else -> 30_000L
+                }
+            } else {
+                when (safeAttempt) {
+                    0 -> 4_000L
+                    1 -> 7_000L
+                    2 -> 12_000L
+                    3 -> 20_000L
+                    else -> 30_000L
+                }
+            }
+        }
 
         fun computeStreamConfigSignature(camera: CameraEntity): String {
             return "${camera.rtspUrl.trim()}|${camera.username.trim()}|${camera.password.trim()}|${camera.transport.name}"

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -35,21 +34,20 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,8 +69,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -82,17 +80,32 @@ import com.example.data.model.CloudSyncStatus
 import com.example.data.model.LocalSaveDestination
 import com.example.data.model.RecordedClipEntity
 import com.example.i18n.AppLocaleManager
+import com.example.ui.components.OmniEmptyStateCard
+import com.example.ui.components.OmniHeaderPill
+import com.example.ui.components.OmniMenuDividerHeader
+import com.example.ui.components.OmniQuickActionChip
+import com.example.ui.components.OmniScreenBackdrop
+import com.example.ui.components.OmniScreenHeader
+import com.example.ui.components.OmniSegmentTab
+import com.example.ui.components.OmniSegmentedBar
 import com.example.ui.components.StorageTimelinePlayer
+import com.example.ui.theme.CyanTintBg
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonRed
+import com.example.ui.theme.SurveillanceBorder
+import com.example.ui.theme.SurveillanceBorderSubtle
 import com.example.ui.theme.SurveillanceCardBg
-import com.example.ui.theme.SurveillanceDarkBg
 import com.example.ui.theme.SurveillanceSurface
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.CameraViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
+
+private enum class RecordingsViewMode { TIMELINE, CLIPS }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @OptIn(ExperimentalLayoutApi::class)
@@ -111,7 +124,8 @@ fun RecordingsScreen(
     val isTimelineFullscreen by viewModel.isTimelineFullscreen.collectAsState()
 
     var clipToPlay by remember { mutableStateOf<RecordedClipEntity?>(null) }
-    var isTimelineMode by remember { mutableStateOf(true) }
+    var viewMode by remember { mutableStateOf(RecordingsViewMode.TIMELINE) }
+    val isTimelineMode = viewMode == RecordingsViewMode.TIMELINE
     var timelineInitialClipId by remember { mutableStateOf<String?>(null) }
     var pendingSaveAsClip by remember { mutableStateOf<RecordedClipEntity?>(null) }
     var fileManagerUnavailableMsg by remember { mutableStateOf<String?>(null) }
@@ -172,133 +186,63 @@ fun RecordingsScreen(
     }
     val hideOuterChrome = isTimelineFullscreen && isTimelineMode && clips.isNotEmpty()
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(SurveillanceDarkBg)
-            .testTag("recordings_screen")
+    OmniScreenBackdrop(
+        modifier = modifier.testTag("recordings_screen"),
+        accentGlow = NeonCyan
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(if (hideOuterChrome) 0.dp else 16.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (hideOuterChrome) 0.dp else 16.dp, vertical = if (hideOuterChrome) 0.dp else 12.dp)
+        ) {
             if (!hideOuterChrome) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                // Unified Screen Header
+                OmniScreenHeader(
+                    title = stringResource(R.string.recordings_title),
+                    subtitle = stringResource(R.string.recordings_saved_count, clips.size),
+                    leadingIcon = Icons.Default.VideoLibrary,
+                    leadingAccent = NeonCyan
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = stringResource(R.string.recordings_title),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            color = NeonCyan,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = stringResource(R.string.recordings_saved_count, clips.size),
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.7f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
                     if (clips.any { it.cloudSyncStatus != CloudSyncStatus.SYNCED }) {
-                        Button(
+                        OmniHeaderPill(
+                            label = stringResource(R.string.recordings_sync_all),
+                            icon = Icons.Default.CloudUpload,
+                            accent = NeonCyan,
+                            containerColor = CyanTintBg,
+                            borderColor = NeonCyan.copy(alpha = 0.55f),
                             onClick = {
                                 clips.filter { it.cloudSyncStatus != CloudSyncStatus.SYNCED }
                                     .forEach { viewModel.uploadClipToCloud(it) }
                             },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NeonCyan,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("sync_all_clips_btn")
-                        ) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.recordings_sync_all), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                        }
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Mode Switcher: Seamless Timeline Watching vs Clips List
+                // Unified Segmented Mode Switcher: Timeline vs Clips List
                 if (clips.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isTimelineMode) NeonCyan else SurveillanceCardBg,
-                            border = if (!isTimelineMode) androidx.compose.foundation.BorderStroke(1.dp, NeonCyan.copy(alpha = 0.4f)) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { isTimelineMode = true }
-                                .testTag("recordings_mode_timeline_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.Timeline,
-                                    contentDescription = null,
-                                    tint = if (isTimelineMode) Color.Black else NeonCyan,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.recordings_tab_timeline),
-                                    color = if (isTimelineMode) Color.Black else NeonCyan,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (!isTimelineMode) NeonCyan else SurveillanceCardBg,
-                            border = if (isTimelineMode) androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { isTimelineMode = false }
-                                .testTag("recordings_mode_clips_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.VideoLibrary,
-                                    contentDescription = null,
-                                    tint = if (!isTimelineMode) Color.Black else Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.recordings_tab_clips),
-                                    color = if (!isTimelineMode) Color.Black else Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
+                    OmniSegmentedBar(
+                        tabs = listOf(
+                            OmniSegmentTab(
+                                id = RecordingsViewMode.TIMELINE,
+                                label = stringResource(R.string.recordings_tab_timeline),
+                                icon = Icons.Default.Timeline,
+                                testTag = "recordings_mode_timeline_btn",
+                                activeAccent = NeonCyan
+                            ),
+                            OmniSegmentTab(
+                                id = RecordingsViewMode.CLIPS,
+                                label = stringResource(R.string.recordings_tab_clips),
+                                icon = Icons.Default.VideoLibrary,
+                                testTag = "recordings_mode_clips_btn",
+                                activeAccent = NeonCyan
+                            )
+                        ),
+                        selectedId = viewMode,
+                        onSelect = { viewMode = it }
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                 }
             }
@@ -320,15 +264,16 @@ fun RecordingsScreen(
                 }.joinToString(" ").ifBlank { stringResource(R.string.retention_unlimited_label) }
                 val effectiveRetentionOn = cloudConfig.retentionEnabled && cloudConfig.totalRetentionMillis() > 0L
 
-                // Single compact collapsible storage/retention bar so the clips list owns the screen
+                // Compact Collapsible Storage & Retention Bar
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurveillanceCardBg),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SurveillanceBorderSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("recordings_save_destination_card")
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -353,9 +298,9 @@ fun RecordingsScreen(
                                         activeFolderText,
                                         if (effectiveRetentionOn) localizedWindowLabel else stringResource(R.string.retention_unlimited_label)
                                     ),
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -366,7 +311,7 @@ fun RecordingsScreen(
                                     text = stringResource(R.string.recordings_manage_storage),
                                     color = NeonCyan,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Icon(
@@ -385,7 +330,7 @@ fun RecordingsScreen(
                                     .padding(top = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                                HorizontalDivider(color = SurveillanceBorderSubtle)
                                 val prunedInfo = if (retentionStatus.totalPrunedSession > 0) {
                                     stringResource(R.string.recordings_replaced_suffix, retentionStatus.totalPrunedSession)
                                 } else {
@@ -393,8 +338,9 @@ fun RecordingsScreen(
                                 }
                                 Text(
                                     text = "${stringResource(R.string.recordings_usage_summary, retentionStatus.totalClipsKept, retentionStatus.totalUsedMb)}$prunedInfo",
-                                    color = Color.White.copy(alpha = 0.75f),
-                                    fontSize = 11.sp
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontFamily = JetBrainsMonoFamily
                                 )
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
@@ -403,20 +349,22 @@ fun RecordingsScreen(
                                 ) {
                                     OutlinedButton(
                                         onClick = launchFolderPicker,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        border = BorderStroke(1.dp, SurveillanceBorder),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         modifier = Modifier.testTag("recordings_choose_folder_btn")
                                     ) {
-                                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(stringResource(R.string.recordings_choose_folder), fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(stringResource(R.string.recordings_choose_folder), fontSize = 11.sp, color = TextPrimary, maxLines = 1, softWrap = false)
                                     }
 
                                     OutlinedButton(
                                         onClick = { viewModel.pruneExpiredStorageNow() },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        border = BorderStroke(1.dp, SurveillanceBorder),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         modifier = Modifier.testTag("recordings_prune_now_btn")
                                     ) {
-                                        Text(stringResource(R.string.recordings_clean_old), fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                        Text(stringResource(R.string.recordings_clean_old), fontSize = 11.sp, color = TextPrimary, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -424,37 +372,47 @@ fun RecordingsScreen(
                     }
                 }
 
-                // Slim Trigger Filter Chips
+                // Consistent Trigger Filter Chips
                 if (clips.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val chipOptions = listOf(
-                            null to R.string.recordings_filter_all_types,
-                            ClipTriggerType.MOTION_ALERT to R.string.recordings_filter_motion,
-                            ClipTriggerType.SCHEDULED to R.string.recordings_filter_scheduled,
-                            ClipTriggerType.MANUAL to R.string.recordings_filter_manual
-                        )
-                        items(chipOptions) { (trigger, labelRes) ->
-                            val selected = selectedTriggerFilter == trigger
-                            FilterChip(
-                                selected = selected,
-                                onClick = { selectedTriggerFilter = trigger },
-                                label = {
-                                    Text(
-                                        text = stringResource(labelRes),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = NeonCyan.copy(alpha = 0.2f),
-                                    selectedLabelColor = NeonCyan
-                                ),
-                                modifier = Modifier.height(30.dp)
+                        item(key = "all") {
+                            OmniQuickActionChip(
+                                label = stringResource(R.string.recordings_filter_all_types),
+                                icon = Icons.Default.VideoLibrary,
+                                active = selectedTriggerFilter == null,
+                                accent = NeonCyan,
+                                onClick = { selectedTriggerFilter = null }
+                            )
+                        }
+                        item(key = "motion") {
+                            OmniQuickActionChip(
+                                label = stringResource(R.string.recordings_filter_motion),
+                                icon = Icons.Default.MotionPhotosOn,
+                                active = selectedTriggerFilter == ClipTriggerType.MOTION_ALERT,
+                                accent = NeonAmber,
+                                onClick = { selectedTriggerFilter = ClipTriggerType.MOTION_ALERT }
+                            )
+                        }
+                        item(key = "scheduled") {
+                            OmniQuickActionChip(
+                                label = stringResource(R.string.recordings_filter_scheduled),
+                                icon = Icons.Default.Schedule,
+                                active = selectedTriggerFilter == ClipTriggerType.SCHEDULED,
+                                accent = NeonCyan,
+                                onClick = { selectedTriggerFilter = ClipTriggerType.SCHEDULED }
+                            )
+                        }
+                        item(key = "manual") {
+                            OmniQuickActionChip(
+                                label = stringResource(R.string.recordings_filter_manual),
+                                icon = Icons.Default.FiberManualRecord,
+                                active = selectedTriggerFilter == ClipTriggerType.MANUAL,
+                                accent = NeonRed,
+                                onClick = { selectedTriggerFilter = ClipTriggerType.MANUAL }
                             )
                         }
                     }
@@ -470,13 +428,13 @@ fun RecordingsScreen(
                         exportMsg.startsWith(saveFailedPrefix)
                     val bannerColor = if (isErr) NeonAmber else NeonGreen
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = bannerColor.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, bannerColor),
+                        shape = RoundedCornerShape(12.dp),
+                        color = bannerColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.6f)),
                         modifier = Modifier.fillMaxWidth().testTag("local_export_status_banner")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -484,18 +442,18 @@ fun RecordingsScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Save, contentDescription = null, tint = bannerColor, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.Save, contentDescription = null, tint = bannerColor, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(exportMsg, color = bannerColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                Text(exportMsg, color = bannerColor, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                             }
                             IconButton(
                                 onClick = {
                                     fileManagerUnavailableMsg = null
                                     viewModel.clearLocalExportStatus()
                                 },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(28.dp)
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.common_close), tint = bannerColor, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.common_close), tint = bannerColor, modifier = Modifier.size(15.dp))
                             }
                         }
                     }
@@ -505,23 +463,23 @@ fun RecordingsScreen(
                 syncProgress?.let { progressMsg ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = NeonCyan.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, NeonCyan),
+                        shape = RoundedCornerShape(12.dp),
+                        color = CyanTintBg,
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
                         modifier = Modifier.fillMaxWidth().testTag("sync_progress_banner")
                     ) {
                         Row(
-                            modifier = Modifier.padding(8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Default.Sync, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(progressMsg, color = NeonCyan, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            Text(progressMsg, color = NeonCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
 
             if (clips.isNotEmpty() && isTimelineMode) {
@@ -535,60 +493,19 @@ fun RecordingsScreen(
                     onUploadClip = { viewModel.uploadClipToCloud(it) },
                     modifier = Modifier.fillMaxSize().weight(1f)
                 )
-            } else if (clips.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize().weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Default.VideoLibrary,
-                            contentDescription = null,
-                            tint = Color.Gray,
-                            modifier = Modifier.size(54.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.recordings_empty_title),
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = stringResource(R.string.recordings_empty_subtitle),
-                            color = Color.Gray,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            } else if (filteredClips.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize().weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Default.VideoLibrary,
-                            contentDescription = null,
-                            tint = Color.Gray,
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.recordings_empty_title),
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = stringResource(R.string.recordings_empty_subtitle),
-                            color = Color.Gray,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
+            } else if (clips.isEmpty() || filteredClips.isEmpty()) {
+                OmniEmptyStateCard(
+                    icon = Icons.Default.VideoLibrary,
+                    title = stringResource(R.string.recordings_empty_title),
+                    subtitle = stringResource(R.string.recordings_empty_subtitle),
+                    accent = NeonCyan,
+                    modifier = Modifier.weight(1f)
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredClips, key = { it.id }) { clip ->
                         val triggerColor = when (clip.triggerType) {
@@ -601,38 +518,38 @@ fun RecordingsScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable { clipToPlay = clip }
                                 .testTag("clip_item_${clip.id}"),
                             colors = CardDefaults.cardColors(containerColor = SurveillanceCardBg),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, SurveillanceBorderSubtle)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Clean Play Thumbnail Box with subtle trigger accent border
+                                // Play Thumbnail Box with trigger accent
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = SurveillanceSurface,
-                                    border = BorderStroke(1.dp, triggerColor.copy(alpha = 0.55f)),
-                                    modifier = Modifier.size(46.dp)
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = triggerColor.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, triggerColor.copy(alpha = 0.45f)),
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             Icons.Default.PlayArrow,
                                             contentDescription = stringResource(R.string.recordings_playback_title, clip.cameraName),
-                                            tint = NeonCyan,
+                                            tint = triggerColor,
                                             modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.width(12.dp))
 
-                                // Spacious Title + Concise Metadata + Compact Status Icons
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -640,16 +557,17 @@ fun RecordingsScreen(
                                     ) {
                                         Text(
                                             text = clip.cameraName,
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = FontWeight.ExtraBold,
                                             fontSize = 14.sp,
-                                            color = Color.White,
+                                            color = TextPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
                                         Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = triggerColor.copy(alpha = 0.16f)
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = triggerColor.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, triggerColor.copy(alpha = 0.35f))
                                         ) {
                                             Text(
                                                 text = when (clip.triggerType) {
@@ -659,15 +577,15 @@ fun RecordingsScreen(
                                                 },
                                                 color = triggerColor,
                                                 fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                fontWeight = FontWeight.ExtraBold,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
 
-                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Spacer(modifier = Modifier.height(4.dp))
 
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -675,9 +593,9 @@ fun RecordingsScreen(
                                     ) {
                                         Text(
                                             text = "${clip.durationSeconds}s • ${clip.fileSizeMb} MB • ${dateFormatter.format(Date(clip.timestamp))}",
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = Color.Gray,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = TextSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
@@ -714,7 +632,7 @@ fun RecordingsScreen(
                                     }
                                 }
 
-                                // Single Overflow Menu replacing 4 noisy per-row buttons
+                                // Classified Overflow Menu (Playback | Export & Sync | Danger Zone)
                                 Box {
                                     IconButton(
                                         onClick = { menuExpanded = true },
@@ -723,31 +641,40 @@ fun RecordingsScreen(
                                         Icon(
                                             Icons.Default.MoreVert,
                                             contentDescription = stringResource(R.string.recordings_more_actions),
-                                            tint = Color.White.copy(alpha = 0.8f)
+                                            tint = TextSecondary
                                         )
                                     }
 
                                     DropdownMenu(
                                         expanded = menuExpanded,
                                         onDismissRequest = { menuExpanded = false },
-                                        modifier = Modifier.background(SurveillanceSurface)
+                                        containerColor = SurveillanceCardBg
                                     ) {
+                                        OmniMenuDividerHeader(
+                                            label = stringResource(R.string.recordings_cat_playback),
+                                            showTopDivider = false
+                                        )
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.recordings_open_timeline_item), color = NeonCyan) },
                                             leadingIcon = { Icon(Icons.Default.Timeline, contentDescription = null, tint = NeonCyan) },
                                             onClick = {
                                                 menuExpanded = false
                                                 timelineInitialClipId = clip.id
-                                                isTimelineMode = true
+                                                viewMode = RecordingsViewMode.TIMELINE
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.recordings_play_clip_item), color = Color.White) },
-                                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White) },
+                                            text = { Text(stringResource(R.string.recordings_play_clip_item), color = TextPrimary) },
+                                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = TextPrimary) },
                                             onClick = {
                                                 menuExpanded = false
                                                 clipToPlay = clip
                                             }
+                                        )
+
+                                        OmniMenuDividerHeader(
+                                            label = stringResource(R.string.recordings_cat_export),
+                                            showTopDivider = true
                                         )
                                         DropdownMenuItem(
                                             text = {
@@ -757,7 +684,7 @@ fun RecordingsScreen(
                                                     } else {
                                                         stringResource(R.string.recordings_save_btn)
                                                     },
-                                                    color = if (clip.localExportUri != null) NeonGreen else Color.White
+                                                    color = if (clip.localExportUri != null) NeonGreen else TextPrimary
                                                 )
                                             },
                                             leadingIcon = {
@@ -774,8 +701,8 @@ fun RecordingsScreen(
                                             modifier = Modifier.testTag("save_clip_device_${clip.id}")
                                         )
                                         DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.recordings_save_as_btn), color = Color.White) },
-                                            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, tint = Color.White) },
+                                            text = { Text(stringResource(R.string.recordings_save_as_btn), color = TextPrimary) },
+                                            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, tint = TextSecondary) },
                                             onClick = {
                                                 menuExpanded = false
                                                 launchSaveAsForClip(clip)
@@ -801,9 +728,13 @@ fun RecordingsScreen(
                                                 }
                                             )
                                         }
-                                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                                        OmniMenuDividerHeader(
+                                            label = stringResource(R.string.live_cam_cat_danger),
+                                            showTopDivider = true
+                                        )
                                         DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.recordings_delete_clip_desc), color = NeonRed) },
+                                            text = { Text(stringResource(R.string.recordings_delete_clip_desc), color = NeonRed, fontWeight = FontWeight.Bold) },
                                             leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = NeonRed) },
                                             onClick = {
                                                 menuExpanded = false
@@ -824,15 +755,16 @@ fun RecordingsScreen(
         clipToPlay?.let { clip ->
             Dialog(onDismissRequest = { clipToPlay = null }) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = SurveillanceCardBg,
+                    border = BorderStroke(1.dp, SurveillanceBorder),
                     modifier = Modifier.fillMaxWidth().testTag("clip_playback_dialog")
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
                             text = stringResource(R.string.recordings_playback_title, clip.cameraName),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 15.sp
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -859,7 +791,7 @@ fun RecordingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(Color.Black)
                         ) {
                             androidx.compose.ui.viewinterop.AndroidView(
@@ -884,7 +816,7 @@ fun RecordingsScreen(
                             TextButton(
                                 onClick = {
                                     timelineInitialClipId = clip.id
-                                    isTimelineMode = true
+                                    viewMode = RecordingsViewMode.TIMELINE
                                     clipToPlay = null
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -913,7 +845,7 @@ fun RecordingsScreen(
                                 onClick = { clipToPlay = null },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text(stringResource(R.string.common_close), color = Color.White, maxLines = 1, softWrap = false)
+                                Text(stringResource(R.string.common_close), color = TextPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }

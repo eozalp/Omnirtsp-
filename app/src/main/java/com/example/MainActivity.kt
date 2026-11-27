@@ -36,8 +36,14 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.MotionPhotosOn
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -48,6 +54,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -79,8 +86,11 @@ import com.example.ui.screens.ScheduleScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.SurveillanceBorderSubtle
 import com.example.ui.theme.SurveillanceCardBg
 import com.example.ui.theme.SurveillanceDarkBg
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.CameraViewModel
 
 class MainActivity : ComponentActivity() {
@@ -252,6 +262,21 @@ fun OmniViewApp(viewModel: CameraViewModel) {
     val isTimelineFullscreen by viewModel.isTimelineFullscreen.collectAsState()
     val effectiveTimelineFullscreen = isTimelineFullscreen && activeScreen == "recordings"
 
+    val railItemColors = NavigationRailItemDefaults.colors(
+        selectedIconColor = NeonCyan,
+        selectedTextColor = NeonCyan,
+        indicatorColor = NeonCyan.copy(alpha = 0.16f),
+        unselectedIconColor = TextSecondary,
+        unselectedTextColor = TextMuted
+    )
+    val navBarItemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = NeonCyan,
+        selectedTextColor = NeonCyan,
+        indicatorColor = NeonCyan.copy(alpha = 0.16f),
+        unselectedIconColor = TextSecondary,
+        unselectedTextColor = TextMuted
+    )
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -284,15 +309,14 @@ fun OmniViewApp(viewModel: CameraViewModel) {
                         NavigationRailItem(
                             selected = activeScreen == "live",
                             onClick = { viewModel.navigateTo("live") },
-                            icon = { Icon(Icons.Default.Videocam, contentDescription = stringResource(R.string.nav_live_desc)) },
+                            icon = {
+                                Icon(
+                                    if (activeScreen == "live") Icons.Filled.Videocam else Icons.Outlined.Videocam,
+                                    contentDescription = stringResource(R.string.nav_live_desc)
+                                )
+                            },
                             label = { Text(stringResource(R.string.nav_live), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
+                            colors = railItemColors,
                             modifier = Modifier.testTag("nav_rail_live")
                         )
 
@@ -303,69 +327,66 @@ fun OmniViewApp(viewModel: CameraViewModel) {
                                 BadgedBox(
                                     badge = {
                                         if (unreadAlertCount > 0) {
-                                            Badge(containerColor = NeonAmber) { Text("$unreadAlertCount") }
+                                            Badge(containerColor = NeonAmber, contentColor = Color.Black) {
+                                                Text("$unreadAlertCount", fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
                                 ) {
-                                    Icon(Icons.Default.MotionPhotosOn, contentDescription = stringResource(R.string.nav_alerts_desc))
+                                    Icon(
+                                        if (activeScreen == "alerts") Icons.Filled.MotionPhotosOn else Icons.Outlined.MotionPhotosOn,
+                                        contentDescription = stringResource(R.string.nav_alerts_desc)
+                                    )
                                 }
                             },
                             label = { Text(stringResource(R.string.nav_alerts), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
+                            colors = railItemColors,
                             modifier = Modifier.testTag("nav_rail_alerts")
                         )
 
                         NavigationRailItem(
                             selected = activeScreen == "schedules",
                             onClick = { viewModel.navigateTo("schedules") },
-                            icon = { Icon(Icons.Default.CalendarMonth, contentDescription = stringResource(R.string.nav_schedules_desc)) },
+                            icon = {
+                                Icon(
+                                    if (activeScreen == "schedules") Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth,
+                                    contentDescription = stringResource(R.string.nav_schedules_desc)
+                                )
+                            },
                             label = { Text(stringResource(R.string.nav_plans), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
+                            colors = railItemColors,
                             modifier = Modifier.testTag("nav_rail_schedules")
                         )
 
                         NavigationRailItem(
                             selected = activeScreen == "recordings",
                             onClick = { viewModel.navigateTo("recordings") },
-                            icon = { Icon(Icons.Default.VideoLibrary, contentDescription = stringResource(R.string.nav_recordings_desc)) },
+                            icon = {
+                                Icon(
+                                    if (activeScreen == "recordings") Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary,
+                                    contentDescription = stringResource(R.string.nav_recordings_desc)
+                                )
+                            },
                             label = { Text(stringResource(R.string.nav_clips), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
+                            colors = railItemColors,
                             modifier = Modifier.testTag("nav_rail_recordings")
                         )
 
                         NavigationRailItem(
                             selected = activeScreen == "cloud",
                             onClick = { viewModel.navigateTo("cloud") },
-                            icon = { Icon(Icons.Default.Cloud, contentDescription = stringResource(R.string.nav_storage_desc)) },
+                            icon = {
+                                Icon(
+                                    if (activeScreen == "cloud") Icons.Filled.Cloud else Icons.Outlined.Cloud,
+                                    contentDescription = stringResource(R.string.nav_storage_desc)
+                                )
+                            },
                             label = { Text(stringResource(R.string.nav_storage), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
+                            colors = railItemColors,
                             modifier = Modifier.testTag("nav_rail_cloud")
                         )
                     }
+                    VerticalDivider(color = SurveillanceBorderSubtle, thickness = 1.dp)
                 }
 
                 Box(
@@ -388,101 +409,99 @@ fun OmniViewApp(viewModel: CameraViewModel) {
                 }
             }
         } else {
-            // Mobile Scaffold with Bottom Navigation Bar
+            // Mobile Scaffold with Refined Obsidian Bottom Navigation Bar
             Scaffold(
                 containerColor = SurveillanceDarkBg,
                 contentWindowInsets = if (effectiveTimelineFullscreen) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
                 bottomBar = {
                     if (!effectiveTimelineFullscreen) {
-                        NavigationBar(
-                            containerColor = SurveillanceCardBg,
-                            tonalElevation = 8.dp,
-                            modifier = Modifier.testTag("surveillance_bottom_nav")
-                        ) {
-                        NavigationBarItem(
-                            selected = activeScreen == "live",
-                            onClick = { viewModel.navigateTo("live") },
-                            icon = { Icon(Icons.Default.Videocam, contentDescription = stringResource(R.string.nav_live_desc)) },
-                            label = { Text(stringResource(R.string.nav_live), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
-                            modifier = Modifier.testTag("bottom_nav_live")
-                        )
+                        Column {
+                            HorizontalDivider(color = SurveillanceBorderSubtle, thickness = 1.dp)
+                            NavigationBar(
+                                containerColor = SurveillanceCardBg,
+                                tonalElevation = 0.dp,
+                                modifier = Modifier.testTag("surveillance_bottom_nav")
+                            ) {
+                                NavigationBarItem(
+                                    selected = activeScreen == "live",
+                                    onClick = { viewModel.navigateTo("live") },
+                                    icon = {
+                                        Icon(
+                                            if (activeScreen == "live") Icons.Filled.Videocam else Icons.Outlined.Videocam,
+                                            contentDescription = stringResource(R.string.nav_live_desc)
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.nav_live), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    colors = navBarItemColors,
+                                    modifier = Modifier.testTag("bottom_nav_live")
+                                )
 
-                        NavigationBarItem(
-                            selected = activeScreen == "alerts",
-                            onClick = { viewModel.navigateTo("alerts") },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (unreadAlertCount > 0) {
-                                            Badge(containerColor = NeonAmber) { Text("$unreadAlertCount") }
+                                NavigationBarItem(
+                                    selected = activeScreen == "alerts",
+                                    onClick = { viewModel.navigateTo("alerts") },
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                if (unreadAlertCount > 0) {
+                                                    Badge(containerColor = NeonAmber, contentColor = Color.Black) {
+                                                        Text("$unreadAlertCount", fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                if (activeScreen == "alerts") Icons.Filled.MotionPhotosOn else Icons.Outlined.MotionPhotosOn,
+                                                contentDescription = stringResource(R.string.nav_alerts_desc)
+                                            )
                                         }
-                                    }
-                                ) {
-                                    Icon(Icons.Default.MotionPhotosOn, contentDescription = stringResource(R.string.nav_alerts_desc))
-                                }
-                            },
-                            label = { Text(stringResource(R.string.nav_alerts), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
-                            modifier = Modifier.testTag("bottom_nav_alerts")
-                        )
+                                    },
+                                    label = { Text(stringResource(R.string.nav_alerts), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    colors = navBarItemColors,
+                                    modifier = Modifier.testTag("bottom_nav_alerts")
+                                )
 
-                        NavigationBarItem(
-                            selected = activeScreen == "schedules",
-                            onClick = { viewModel.navigateTo("schedules") },
-                            icon = { Icon(Icons.Default.CalendarMonth, contentDescription = stringResource(R.string.nav_schedules_desc)) },
-                            label = { Text(stringResource(R.string.nav_plans), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
-                            modifier = Modifier.testTag("bottom_nav_schedules")
-                        )
+                                NavigationBarItem(
+                                    selected = activeScreen == "schedules",
+                                    onClick = { viewModel.navigateTo("schedules") },
+                                    icon = {
+                                        Icon(
+                                            if (activeScreen == "schedules") Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth,
+                                            contentDescription = stringResource(R.string.nav_schedules_desc)
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.nav_plans), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    colors = navBarItemColors,
+                                    modifier = Modifier.testTag("bottom_nav_schedules")
+                                )
 
-                        NavigationBarItem(
-                            selected = activeScreen == "recordings",
-                            onClick = { viewModel.navigateTo("recordings") },
-                            icon = { Icon(Icons.Default.VideoLibrary, contentDescription = stringResource(R.string.nav_recordings_desc)) },
-                            label = { Text(stringResource(R.string.nav_clips), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
-                            modifier = Modifier.testTag("bottom_nav_recordings")
-                        )
+                                NavigationBarItem(
+                                    selected = activeScreen == "recordings",
+                                    onClick = { viewModel.navigateTo("recordings") },
+                                    icon = {
+                                        Icon(
+                                            if (activeScreen == "recordings") Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary,
+                                            contentDescription = stringResource(R.string.nav_recordings_desc)
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.nav_clips), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    colors = navBarItemColors,
+                                    modifier = Modifier.testTag("bottom_nav_recordings")
+                                )
 
-                        NavigationBarItem(
-                            selected = activeScreen == "cloud",
-                            onClick = { viewModel.navigateTo("cloud") },
-                            icon = { Icon(Icons.Default.Cloud, contentDescription = stringResource(R.string.nav_storage_desc)) },
-                            label = { Text(stringResource(R.string.nav_storage), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color.Black,
-                                selectedTextColor = NeonCyan,
-                                indicatorColor = NeonCyan,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray
-                            ),
-                            modifier = Modifier.testTag("bottom_nav_cloud")
-                        )
+                                NavigationBarItem(
+                                    selected = activeScreen == "cloud",
+                                    onClick = { viewModel.navigateTo("cloud") },
+                                    icon = {
+                                        Icon(
+                                            if (activeScreen == "cloud") Icons.Filled.Cloud else Icons.Outlined.Cloud,
+                                            contentDescription = stringResource(R.string.nav_storage_desc)
+                                        )
+                                    },
+                                    label = { Text(stringResource(R.string.nav_storage), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    colors = navBarItemColors,
+                                    modifier = Modifier.testTag("bottom_nav_cloud")
+                                )
+                            }
                         }
                     }
                 }

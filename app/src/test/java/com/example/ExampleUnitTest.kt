@@ -1847,4 +1847,148 @@ class ExampleUnitTest {
     assertTrue(sameConfig != changedPass)
     assertTrue(sameConfig != changedTransport)
   }
+
+  @Test
+  fun streamManager_liveRtspLoadControlAndExponentialBackoff() {
+    val rtspProfile = RtspStreamManager.computeLoadControlProfile(isLiveRtsp = true)
+    val httpProfile = RtspStreamManager.computeLoadControlProfile(isLiveRtsp = false)
+
+    // Live RTSP uses half the RAM buffer and shorter low-latency thresholds than progressive HTTP
+    assertTrue(rtspProfile.targetBufferBytes < httpProfile.targetBufferBytes)
+    assertEquals(6 * 1024 * 1024, rtspProfile.targetBufferBytes)
+    assertTrue(rtspProfile.maxBufferMs < httpProfile.maxBufferMs)
+    assertTrue(RtspStreamManager.RTSP_SOCKET_TIMEOUT_MS < RtspStreamManager.STARTUP_GRACE_MS)
+
+    // Exponential backoff increases smoothly up to 30s cap
+    assertEquals(4_000L, RtspStreamManager.computeReconnectCooldownMs(0, isError = false))
+    assertEquals(7_000L, RtspStreamManager.computeReconnectCooldownMs(1, isError = false))
+    assertEquals(12_000L, RtspStreamManager.computeReconnectCooldownMs(2, isError = false))
+    assertEquals(20_000L, RtspStreamManager.computeReconnectCooldownMs(3, isError = false))
+    assertEquals(30_000L, RtspStreamManager.computeReconnectCooldownMs(8, isError = false))
+
+    assertEquals(5_000L, RtspStreamManager.computeReconnectCooldownMs(0, isError = true))
+    assertEquals(10_000L, RtspStreamManager.computeReconnectCooldownMs(1, isError = true))
+    assertEquals(18_000L, RtspStreamManager.computeReconnectCooldownMs(2, isError = true))
+    assertEquals(30_000L, RtspStreamManager.computeReconnectCooldownMs(5, isError = true))
+  }
+
+  @Test
+  fun cameraStreamRecorder_adaptiveBitrateAndSoftwareCodecFallbackDetection() {
+    val bitrate640 = CameraStreamRecorder.computeAdaptiveBitrateBps(640, 368, fps = 10)
+    assertTrue("Expected eco bitrate in 700-950 kbps for 640x368@10fps, was $bitrate640", bitrate640 in 700_000..950_000)
+
+    val tinyClamped = CameraStreamRecorder.computeAdaptiveBitrateBps(160, 120, fps = 5)
+    assertEquals(450_000, tinyClamped)
+
+    val highClamped = CameraStreamRecorder.computeAdaptiveBitrateBps(1920, 1080, fps = 30)
+    assertEquals(1_400_000, highClamped)
+
+    assertTrue(CameraStreamRecorder.isSoftwareCodecName("c2.android.avc.encoder"))
+    assertTrue(CameraStreamRecorder.isSoftwareCodecName("OMX.google.h264.encoder"))
+    assertFalse(CameraStreamRecorder.isSoftwareCodecName("c2.qti.avc.encoder"))
+    assertFalse(CameraStreamRecorder.isSoftwareCodecName("OMX.Exynos.AVC.Encoder"))
+  }
+
+  @Test
+  fun remoteHubServer_ecoTelemetryDashboardHeadersAndAdaptiveFrameSizing() {
+    assertEquals("NORMAL", RemoteHubServer.computeThermalStatus(34.5f))
+    assertEquals("WARM", RemoteHubServer.computeThermalStatus(41.2f))
+    assertEquals("HOT", RemoteHubServer.computeThermalStatus(46.0f))
+
+    assertEquals(480, RemoteHubServer.normalizeRequestedWidth("320"))
+    assertEquals(480, RemoteHubServer.normalizeRequestedWidth("480"))
+    assertEquals(720, RemoteHubServer.normalizeRequestedWidth("640"))
+    assertEquals(960, RemoteHubServer.normalizeRequestedWidth("1080"))
+    assertEquals(960, RemoteHubServer.normalizeRequestedWidth(null))
+
+    val signInHtml = RemoteHubServer.buildWebConsoleHtml(isAuthenticated = false, usernameHint = "eco<user>")
+    assertTrue(signInHtml.contains("OmniView Remote Hub"))
+    assertTrue(signInHtml.contains("Eco NVR"))
+    assertTrue(signInHtml.contains("eco&lt;user&gt;"))
+
+    val authedHtml = RemoteHubServer.buildWebConsoleHtml(isAuthenticated = true, mediaToken = "tok123")
+    assertTrue(authedHtml.contains("OmniView Remote Hub"))
+    assertTrue(authedHtml.contains("Motion Alerts"))
+    assertTrue(authedHtml.contains("Hub Health"))
+    assertTrue(authedHtml.contains("applyRotationStyle"))
+    assertFalse(authedHtml.contains(".innerHTML"))
+
+    var capturedMaxSide = -1
+    val backend = object : RemoteHubBackend {
+      override fun getSystemHealth() = HubSystemHealth(
+        deviceName = "SparePixel5",
+        batteryPercent = 82,
+        isPluggedIn = true,
+        freeStorageMb = 12_288L,
+        batteryTempC = 36.4f,
+        totalStorageMb = 32_768L,
+        ramUsedPercent = 48,
+        uptimeSeconds = 3_600L,
+        thermalStatus = "NORMAL"
+      )
+      override fun getCameras() = emptyList<HubCameraSnapshot>()
+      override fun getClips(cameraId: String?) = emptyList<HubClipSnapshot>()
+      override fun getClipFile(clipId: String) = null
+      override fun getAlerts(limit: Int) = emptyList<HubAlertSnapshot>()
+      override fun captureCameraJpeg(cameraId: String) = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+      override fun captureCameraJpeg(cameraId: String, maxSide: Int): ByteArray? {
+        capturedMaxSide = maxSide
+        return captureCameraJpeg(cameraId)
+      }
+      override fun performPtz(cameraId: String, action: String, pan: Float, tilt: Float, zoom: Float, presetToken: String) = true to "OK"
+      override fun startRecording(cameraId: String) = true
+      override fun stopRecording(cameraId: String) = true
+      override fun triggerSnapshot(cameraId: String) = true
+    }
+
+    val server = RemoteHubServer(backend)
+    val http = OkHttpClient()
+    val basicCreds = Base64.getEncoder().encodeToString("admin:EcoHubPass#2026".toByteArray(StandardCharsets.UTF_8))
+    try {
+      server.startWithPassword(port = 0, username = "admin", password = "EcoHubPass#2026", iterations = 1_500)
+      val port = server.listeningPort
+
+      // Verify security headers on web console HTML
+      http.newCall(
+        Request.Builder()
+          .url("http://127.0.0.1:$port/")
+          .addHeader("Authorization", "Basic $basicCreds")
+          .build()
+      ).execute().use { resp ->
+        assertEquals(200, resp.code)
+        assertEquals("DENY", resp.header("X-Frame-Options"))
+        assertEquals("no-referrer", resp.header("Referrer-Policy"))
+        assertTrue(resp.header("Content-Security-Policy")?.contains("frame-ancestors 'none'") == true)
+      }
+
+      // Verify enriched eco telemetry in /api/status
+      http.newCall(
+        Request.Builder()
+          .url("http://127.0.0.1:$port/api/status")
+          .addHeader("Authorization", "Basic $basicCreds")
+          .build()
+      ).execute().use { resp ->
+        assertEquals(200, resp.code)
+        val body = resp.body!!.string()
+        assertTrue(body.contains("\"batteryTempC\":36.4"))
+        assertTrue(body.contains("\"thermalStatus\":\"NORMAL\""))
+        assertTrue(body.contains("\"totalStorageMb\":32768"))
+        assertTrue(body.contains("\"ramUsedPercent\":48"))
+        assertTrue(body.contains("\"uptimeSeconds\":3600"))
+      }
+
+      // Verify adaptive ?w=480 sizing passes bucketed maxSide to backend
+      http.newCall(
+        Request.Builder()
+          .url("http://127.0.0.1:$port/api/cameras/cam_1/frame.jpg?w=480")
+          .addHeader("Authorization", "Basic $basicCreds")
+          .build()
+      ).execute().use { resp ->
+        assertEquals(200, resp.code)
+        assertEquals(480, capturedMaxSide)
+      }
+    } finally {
+      server.release()
+    }
+  }
 }
